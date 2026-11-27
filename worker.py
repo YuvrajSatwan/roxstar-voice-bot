@@ -38,6 +38,7 @@ from livekit.agents import (
     cli,
     llm,
 )
+from livekit.agents import RunContext
 from livekit.agents.metrics.base import RealtimeModelMetrics
 from livekit.agents.voice import Agent, AgentSession
 from livekit.agents.voice.room_io import RoomInputOptions, RoomOutputOptions
@@ -89,6 +90,22 @@ def prewarm(proc: JobProcess) -> None:
 def is_human_participant(p: rtc.RemoteParticipant) -> bool:
     role = p.attributes.get("roxstar.role")
     return role != "bot" and role != "brain"
+
+
+def tool_reply(output: str, already_spoke: bool) -> str | llm.ToolResult:
+    """What a background tool (save_profile, check_available_duets) hands back to Gemini.
+
+    Gemini 3.8 Live runs tools NON_BLOCKING and answers every tool result by speaking again. If Simran had
+    ALREADY spoken in that same reply, the second answer was the same sentence again, or a second turn the user
+    never asked for. In that case the result is only added to her memory (LiveKit sends it as SILENT). If she
+    has not said anything yet, the reply is still requested, so she never leaves the user in silence.
+    """
+    if not already_spoke:
+        return output
+    return llm.ToolResult(
+        f"{output}\n(You already replied to the user. Say nothing now; use this after they next speak.)",
+        reply_required=False,
+    )
 
 
 async def entrypoint(ctx: JobContext) -> None:
@@ -239,14 +256,20 @@ async def entrypoint(ctx: JobContext) -> None:
         except Exception as exc:  # never let bookkeeping break the conversation
             logger.warning("Could not record the used session: %s", exc)
 
+    # Ids of Simran's replies that have already produced voice (see tool_reply).
+    spoken_replies: set[str] = set()
+    # A duet list fetched silently has not been pitched yet: it counts as pitched when her NEXT reply starts.
+    silent_pitch = {"reply_id": ""}
+
     # Tools definition for Simran
     @llm.function_tool(
         description="Save a discovered user profile field (name, location, occupation, hobbies, music_taste, favorite_song, musical_role, singing_comfort, referral_source, expectations, duet_attempted, coins_explained). Always continue the conversation naturally and respond to the user immediately after saving."
     )
-    async def save_profile(field: str, value: str) -> str:
+    async def save_profile(context: RunContext, field: str, value: str) -> str | llm.ToolResult:
+        already_spoke = context.speech_handle.id in spoken_replies
         clean_val = value.strip().lower()
         if clean_val in {"unknown", "not specified", "none", "n/a", "undefined", "not mentioned"}:
-            return "ok"
+            return tool_reply("ok", already_spoke)
         success = tracker.save_field(field, value)
         if success:
             recorder.record_profile_field(field, value)
@@ -265,35 +288,44 @@ async def entrypoint(ctx: JobContext) -> None:
                         "balance": bal,
                         "reason": "Welcome Gift & Daily Login Bonus",
                     })
+        if already_spoke:
+            return tool_reply(f"Saved {field}='{value}'.", True)
         return f"Saved {field}='{value}'. Now respond to the user immediately."
 
     @llm.function_tool(
         description="Check real-time available duet rooms in RoxStar. Call this tool ONLY at Phase 4 when actively pitching duet choices to the user. Do NOT call in advance during small talk or Phase 1-3."
     )
-    async def check_available_duets(genre: str | None = None) -> str:
+    async def check_available_duets(context: RunContext, genre: str | None = None) -> str | llm.ToolResult:
+        reply_id = context.speech_handle.id
+        already_spoke = reply_id in spoken_replies
         recorder.set_stage(4)  # the duet pitch (Phase 4) has been reached
         featured = tracker.duet_registry.featured
         if featured is not None:
             # One destination, no choice. The normal Phase 4 flow still applies: she asks, and only a yes redirects.
-            duet_consent.mark_pitched()
-            return featured_duet_pitch(featured)
+            if already_spoke:
+                silent_pitch["reply_id"] = reply_id  # she pitches it after the user next speaks
+            else:
+                duet_consent.mark_pitched()
+            return tool_reply(featured_duet_pitch(featured), already_spoke)
         # Ask rox-partyroom for the live list (cached 60 s). Runs in a thread so audio never waits on the network.
         await asyncio.to_thread(tracker.duet_registry.refresh)
         rooms = tracker.duet_registry.list_available(genre)
         if not rooms:
             if tracker.duet_registry.strict:
-                return (
+                return tool_reply(
                     "No duet rooms are live right now. Do NOT invent or mention any room. "
-                    "Instead, warmly invite them to record a song solo, and use navigate_to_recording if they agree."
+                    "Instead, warmly invite them to record a song solo, and use navigate_to_recording if they agree.",
+                    already_spoke,
                 )
-            return "No duet rooms currently available."
+            return tool_reply("No duet rooms currently available.", already_spoke)
         formatted = [
             f"Option {i+1}: {r.host_name} is live singing '{r.song_title}' (Room ID: {r.room_id}, Genre: {r.genre})"
             for i, r in enumerate(rooms[:2])
         ]
-        return (
+        return tool_reply(
             "Available live duet rooms:\n" + "\n".join(formatted) +
-            "\nINSTRUCTION: Casually ask which of these they would like to jam with, in your own words. Use only the exact host names and song titles listed above."
+            "\nINSTRUCTION: Casually ask which of these they would like to jam with, in your own words. Use only the exact host names and song titles listed above.",
+            already_spoke,
         )
 
     @llm.function_tool(
@@ -545,6 +577,12 @@ async def entrypoint(ctx: JobContext) -> None:
     def on_state(ev: AgentStateChangedEvent) -> None:
         logger.info("Agent state changed: %s", ev.new_state)
         if ev.new_state == "speaking":
+            current = session.current_speech
+            if current is not None:
+                spoken_replies.add(current.id)
+                if silent_pitch["reply_id"] and silent_pitch["reply_id"] != current.id:
+                    silent_pitch["reply_id"] = ""
+                    duet_consent.mark_pitched()
             if not speaking_seen["v"]:
                 # The conversation has really begun only now, when Simran's first line is playing. Marking it
                 # before (at greeting time) burned the user's one session even when the greeting never came.

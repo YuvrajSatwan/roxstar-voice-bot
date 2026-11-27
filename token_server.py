@@ -636,6 +636,8 @@ class StsTokenHandler(BaseHTTPRequestHandler):
         user_message = str(body.get("user_message") or body.get("message") or "").strip()
         user_name = clean_display_name(body.get("user_name") or body.get("name") or "dost")
         recent_history = body.get("recent_history") or body.get("history") or []
+        # True once the user has been in Simran's room (rox-chat decides): chat as friends, no more invites.
+        room_visited = body.get("room_visited") is True
 
         if not user_message:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing user_message"})
@@ -656,6 +658,7 @@ class StsTokenHandler(BaseHTTPRequestHandler):
         try:
             engine = get_chat_engine()
             reply_data = engine.generate_reply(
+                **({"room_visited": True} if room_visited else {}),
                 user_message=user_message,
                 user_name=user_name,
                 recent_history=recent_history,

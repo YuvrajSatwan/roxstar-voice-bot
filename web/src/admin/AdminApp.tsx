@@ -171,13 +171,13 @@ function Overview({ days, refreshKey }: { days: number; refreshKey: number }) {
               <tbody>
                 {funnel.daily.map((d) => (
                   <tr key={d.date}>
-                    <td>{d.date}</td>
-                    <td>{d.sessions}</td>
-                    <td>{d.reached_pitch}</td>
-                    <td>{d.handoffs}</td>
-                    <td>{d.conversion_pct}%</td>
-                    <td>{fmtMs(d.ttft_p50_ms)}</td>
-                    <td>{fmtMs(d.ttft_p95_ms)}</td>
+                    <td data-label="Date">{d.date}</td>
+                    <td data-label="Calls">{d.sessions}</td>
+                    <td data-label="Reached pitch">{d.reached_pitch}</td>
+                    <td data-label="Handoffs">{d.handoffs}</td>
+                    <td data-label="Conversion">{d.conversion_pct}%</td>
+                    <td data-label="Response p50">{fmtMs(d.ttft_p50_ms)}</td>
+                    <td data-label="Response p95">{fmtMs(d.ttft_p95_ms)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -279,20 +279,20 @@ function Sessions({ onOpen, refreshKey }: { onOpen: (id: string) => void; refres
                 )}
                 {data.items.map((s) => (
                   <tr key={s.session_id} onClick={() => onOpen(s.session_id)} tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && onOpen(s.session_id)}>
-                    <td>{fmtDate(s.started_at)}</td>
-                    <td>
+                    <td data-label="Started">{fmtDate(s.started_at)}</td>
+                    <td data-label="User">
                       {s.user_name || '–'}
                       {s.user_location ? <span className="muted"> · {s.user_location}</span> : null}
                     </td>
-                    <td>{s.musical_role || '–'}</td>
-                    <td>
+                    <td data-label="Role">{s.musical_role || '–'}</td>
+                    <td data-label="Exit">
                       <span className={`tag tag--${s.exit_reason || 'live'}`}>{s.exit_reason ? EXIT_LABELS[s.exit_reason] || s.exit_reason : 'In progress'}</span>
                     </td>
-                    <td>{s.final_stage} / 4</td>
-                    <td>{s.total_turns}</td>
-                    <td>{fmtDuration(s.duration_seconds)}</td>
-                    <td>{fmtMs(s.avg_ttft_ms)}</td>
-                    <td title={s.extraction?.missed.length ? `Missed: ${s.extraction.missed.join(', ')}` : 'Everything asked was captured'}>
+                    <td data-label="Phase">{s.final_stage} / 4</td>
+                    <td data-label="Turns">{s.total_turns}</td>
+                    <td data-label="Length">{fmtDuration(s.duration_seconds)}</td>
+                    <td data-label="Avg response">{fmtMs(s.avg_ttft_ms)}</td>
+                    <td data-label="Captured" title={s.extraction?.missed.length ? `Missed: ${s.extraction.missed.join(', ')}` : 'Everything asked was captured'}>
                       {s.extraction && s.extraction.asked.length ? `${s.extraction.captured.length}/${s.extraction.asked.length}` : '–'}
                     </td>
                     <td>{s.has_flagged_turns ? '🚩' : ''}</td>
@@ -392,19 +392,19 @@ function Users({ onOpenUser, refreshKey }: { onOpenUser: (id: string) => void; r
                   )}
                   {data.items.map((u) => (
                     <tr key={u.user_id} onClick={() => onOpenUser(u.user_id)} tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && onOpenUser(u.user_id)}>
-                      <td>
+                      <td data-label="Name">
                         {u.display_name}
                         {u.visitor ? <span className="muted"> · {u.visitor.slice(0, 6)}</span> : null}
                       </td>
-                      <td>{u.location || '–'}</td>
-                      <td>{u.occupation || '–'}</td>
-                      <td>{u.musical_role || '–'}</td>
-                      <td>{u.music_taste.join(', ') || '–'}</td>
-                      <td>{u.favorite_song || '–'}</td>
-                      <td>{u.referral_source || '–'}</td>
-                      <td>{u.session_count}</td>
-                      <td>{fmtDate(u.last_session_at)}</td>
-                      <td>
+                      <td data-label="City">{u.location || '–'}</td>
+                      <td data-label="Work">{u.occupation || '–'}</td>
+                      <td data-label="Role">{u.musical_role || '–'}</td>
+                      <td data-label="Taste">{u.music_taste.join(', ') || '–'}</td>
+                      <td data-label="Loop song">{u.favorite_song || '–'}</td>
+                      <td data-label="Found via">{u.referral_source || '–'}</td>
+                      <td data-label="Calls">{u.session_count}</td>
+                      <td data-label="Last call">{fmtDate(u.last_session_at)}</td>
+                      <td data-label="Profile">
                         <span className="meter" title={`${u.completeness}% of fields filled`}>
                           <span style={{ width: `${u.completeness}%` }} />
                         </span>

@@ -272,3 +272,12 @@
 .admin-shell .quality tbody th { text-align: left; text-transform: none; letter-spacing: 0; color: var(--a-ink); font-size: 13px; }
 .admin-shell .quality td.bad { color: var(--a-bad); font-weight: 800; }
 @media (max-width: 760px) { .admin-shell .quality td { text-align: right; } }
+
+/* ---- v2: Quality ---- */
+.admin-shell .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
+.admin-shell .bars, .admin-shell .lines { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.admin-shell .bars li { display: grid; grid-template-columns: minmax(110px, 1fr) 2fr auto; gap: 10px; align-items: center; }
+.admin-shell .lines li { display: grid; gap: 2px; border-bottom: 1px dashed var(--a-line); padding-bottom: 8px; }
+.admin-shell .lines q { font-weight: 600; overflow-wrap: anywhere; }
+.admin-shell .lines__links { display: flex; gap: 12px; flex-wrap: wrap; }
+@media (max-width: 760px) { .admin-shell .grid2 { grid-template-columns: 1fr; } .admin-shell .bars li { grid-template-columns: 1fr auto; } .admin-shell .bars .seg__bar { grid-column: 1 / -1; order: 3; } }

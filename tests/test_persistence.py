@@ -965,3 +965,30 @@ def test_audience_segments_use_canonical_values_and_hold_back_tiny_conversion_ra
         assert {x["name"]: x["count"] for x in users["breakdown"]["top_cities"]}["Mumbai"] == 6
     finally:
         runner.close()
+
+
+# ---------------------------------------------------------------------------------- quality
+def test_quality_flags_repeated_lines_length_and_withheld_latency(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    first = _run_session(url, identity="Q1", exit_reason="user_disconnected", turns=3)
+    for i in range(1, 4):
+        _run_session(url, identity=f"Q{i + 1}", exit_reason="user_disconnected", turns=3)
+    _run_session(url, identity="Gh", exit_reason="abandoned", turns=0)   # ghost: must not influence quality
+    runner = _admin(url)
+    try:
+        detail = json.loads(_call(runner, "GET", f"/api/admin/sessions/{first}").body)
+        bot_turn = next(m for m in detail["messages"] if m["speaker"] == "Simran")
+        assert _call(runner, "POST", f"/api/admin/messages/{bot_turn['id']}/flag",
+                     {"reason": "too_long", "flagged": True}).status == 200
+        qd = json.loads(_call(runner, "GET", "/api/admin/quality?days=30").body)
+        assert qd["calls"] == 4 and qd["simran_turns"] == 12            # 4 calls x 3 Simran turns; ghost excluded
+        assert qd["flags"]["total"] >= 1 and {"reason": "too_long", "count": 1} in qd["flags"]["by_reason"]
+        # "Simran line 0/1/2" is said in all four calls, so each is a repeated line seen in 4 calls
+        assert {r["calls"] for r in qd["repeated_lines"]} == {4} and len(qd["repeated_lines"]) == 3
+        assert qd["length"]["words_p50"] == 3.0 and qd["length"]["over_limit_turns"] == 0
+        assert qd["questions"]["turns_with_question"] == 0
+        # only 12 measured responses: percentiles are withheld, the sample size is shown
+        assert qd["speed"]["response_samples"] == 12 and qd["speed"]["response_p50_ms"] is None
+        assert qd["speed"]["tokens_per_second_p50"] == 20.0
+    finally:
+        runner.close()

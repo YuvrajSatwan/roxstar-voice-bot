@@ -766,6 +766,29 @@ async def list_sessions(s: AsyncSession, *, page: int = 1, page_size: int = 25, 
     return {"page": page, "page_size": page_size, "total": total, "items": items}
 
 
+def _call_story(kind: str, exit_reason: str | None, stage: int, duration: float | None, user_turns: int,
+                missed: list[str]) -> str:
+    """One plain sentence on how a call went, built only from stored facts."""
+    if kind == "ghost":
+        return ("Ghost call: the user never spoke." if user_turns == 0
+                else "Ghost call: it lasted under 15 seconds.")
+    where = f"Phase {stage} of 4"
+    length = f" after {int(duration // 60)}m {int(duration % 60)}s" if duration and duration >= 60 else (
+        f" after {int(duration)}s" if duration else "")
+    if exit_reason in HANDOFF_REASONS:
+        text = f"Reached {where} and was handed off to {'a duet' if exit_reason == 'duet_handoff' else 'solo recording'}{length}."
+    elif exit_reason == "two_decline_exit":
+        text = f"Reached {where}; Simran wrapped up warmly after two declines{length}."
+    elif exit_reason is None:
+        text = f"Reached {where}. The call never ended cleanly" + (" (stale)." if kind == "unclosed" else " (still open).")
+    else:
+        text = f"Reached {where}, then the call ended ({exit_reason.replace('_', ' ')}){length}."
+    text += f" The user spoke {user_turns} {'time' if user_turns == 1 else 'times'}."
+    if missed:
+        text += f" Not captured: {', '.join(missed)}."
+    return text
+
+
 async def get_session(s: AsyncSession, session_id: str) -> dict[str, Any] | None:
     sess = await s.get(ConversationSession, session_id)
     if sess is None:
@@ -774,9 +797,32 @@ async def get_session(s: AsyncSession, session_id: str) -> dict[str, Any] | None
     msgs = (await s.execute(
         select(Message).where(Message.session_id == session_id).order_by(Message.turn_index)
     )).scalars().all()
+    ex = extraction([(m.speaker, m.transcript, m.profile_fields_captured) for m in msgs])
+    user_turns = sum(1 for m in msgs if m.speaker == "User")
+    kind = classify_call(sess.exit_reason, sess.duration_seconds, user_turns, sess.started_at, datetime.now(timezone.utc))
+    internal_reason = None
+    if user:
+        listed, forced_real = internal_identities()
+        count = (await s.execute(select(func.count(ConversationSession.id))
+                                 .where(ConversationSession.user_id == user.id))).scalar_one()
+        internal_reason = classify_internal(user.id, user.identity, count, listed, forced_real)
+    older = newer = None
+    if sess.started_at is not None:
+        older = (await s.execute(select(ConversationSession.id).where(ConversationSession.started_at < sess.started_at)
+                                 .order_by(ConversationSession.started_at.desc()).limit(1))).scalar_one_or_none()
+        newer = (await s.execute(select(ConversationSession.id).where(ConversationSession.started_at > sess.started_at)
+                                 .order_by(ConversationSession.started_at).limit(1))).scalar_one_or_none()
+    last = lambda who: next(((m.transcript or "")[:200] for m in reversed(msgs) if m.speaker == who), None)  # noqa: E731
+    summary = {
+        "call_kind": kind, "internal": internal_reason, "final_stage": sess.final_stage, "user_turns": user_turns,
+        "simran_turns": len(msgs) - user_turns, "missed": ex["missed"],
+        "flagged_turns": [{"id": m.id, "turn_index": m.turn_index, "reason": m.admin_tag} for m in msgs if m.flagged_issue],
+        "last_simran_line": last("Simran"), "last_user_line": last("User"),
+        "story": _call_story(kind, sess.exit_reason, sess.final_stage or 1, sess.duration_seconds, user_turns, ex["missed"]),
+    }
     return {"session": sess.to_dict(), "user": user.to_dict() if user else None,
-            "messages": [m.to_dict() for m in msgs],
-            "extraction": extraction([(m.speaker, m.transcript, m.profile_fields_captured) for m in msgs])}
+            "messages": [m.to_dict() for m in msgs], "extraction": ex, "summary": summary,
+            "neighbors": {"older": older, "newer": newer}}
 
 
 async def update_session_review(s: AsyncSession, session_id: str, *, notes: str | None, rating: int | None) -> bool:

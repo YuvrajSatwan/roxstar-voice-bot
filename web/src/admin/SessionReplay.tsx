@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
-import { Flag, Trash2, X, Zap } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Copy, Flag, SkipForward, Trash2, X, Zap } from 'lucide-react';
 import { adminApi, type MessageRow, type SessionDetail } from './api';
-import { REASON_LABELS } from './constants';
+import { EXIT_LABELS, REASON_LABELS } from './constants';
 import { ProfileGrid } from './UserDrawer';
 
 
@@ -33,7 +33,7 @@ function Bubble({ m, reasons, onChange }: { m: MessageRow; reasons: string[]; on
   };
 
   return (
-    <div className={`bubble-row bubble-row--${m.speaker === 'Simran' ? 'bot' : 'user'}`}>
+    <div id={`turn-${m.id}`} className={`bubble-row bubble-row--${m.speaker === 'Simran' ? 'bot' : 'user'}`}>
       <div className={`bubble ${m.flagged_issue ? 'bubble--flagged' : ''}`}>
         <div className="bubble__meta">
           <strong>{m.speaker}</strong>
@@ -99,7 +99,7 @@ function Bubble({ m, reasons, onChange }: { m: MessageRow; reasons: string[]; on
   );
 }
 
-export function SessionReplay({ sessionId, onClose, onDeleted }: { sessionId: string; onClose: () => void; onDeleted: () => void }) {
+export function SessionReplay({ sessionId, onClose, onDeleted, onNavigate }: { sessionId: string; onClose: () => void; onDeleted: () => void; onNavigate: (id: string) => void }) {
   const [detail, setDetail] = useState<SessionDetail | null>(null);
   const [reasons, setReasons] = useState<string[]>(['other']);
   const [error, setError] = useState('');
@@ -107,11 +107,16 @@ export function SessionReplay({ sessionId, onClose, onDeleted }: { sessionId: st
   const [rating, setRating] = useState<number | null>(null);
   const [saved, setSaved] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const flagCursor = useRef(-1);
 
   useEffect(() => {
     let alive = true;
     setDetail(null);
     setError('');
+    setConfirmDelete(false);
+    flagCursor.current = -1;
     adminApi
       .session(sessionId)
       .then((d) => {
@@ -137,10 +142,43 @@ export function SessionReplay({ sessionId, onClose, onDeleted }: { sessionId: st
   };
 
   const remove = async () => {
-    if (!window.confirm('Delete this conversation and all its turns? This cannot be undone.')) return;
     await adminApi.deleteSession(sessionId);
     onDeleted();
   };
+
+  const jumpToFlag = () => {
+    const flagged = detail?.messages.filter((m) => m.flagged_issue) ?? [];
+    if (!flagged.length) return;
+    flagCursor.current = (flagCursor.current + 1) % flagged.length;
+    document.getElementById(`turn-${flagged[flagCursor.current].id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      /* clipboard can be blocked; the address bar already holds the link */
+    }
+  };
+
+  // Keyboard: Esc closes, [ and ] go to the older or newer call, n jumps to the next flagged turn.
+  const older = detail?.neighbors.older ?? null;
+  const newer = detail?.neighbors.newer ?? null;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')) return;
+      if (e.key === 'Escape') onClose();
+      else if (e.key === '[' && older) onNavigate(older);
+      else if (e.key === ']' && newer) onNavigate(newer);
+      else if (e.key === 'n') jumpToFlag();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [older, newer, detail, onClose, onNavigate]);
 
   const flaggedCount = detail?.messages.filter((m) => m.flagged_issue).length ?? 0;
 
@@ -158,14 +196,45 @@ export function SessionReplay({ sessionId, onClose, onDeleted }: { sessionId: st
             </p>
           )}
         </div>
-        <button type="button" className="icon-btn" onClick={onClose} aria-label="Close replay">
-          <X size={18} />
-        </button>
+        <div className="head-actions">
+          <button type="button" className="icon-btn" disabled={!older} onClick={() => older && onNavigate(older)} aria-label="Older call" title="Older call ([)">
+            <ChevronLeft size={18} />
+          </button>
+          <button type="button" className="icon-btn" disabled={!newer} onClick={() => newer && onNavigate(newer)} aria-label="Newer call" title="Newer call (])">
+            <ChevronRight size={18} />
+          </button>
+          <button type="button" className="icon-btn" onClick={copyLink} aria-label="Copy link to this call" title={copied ? 'Copied' : 'Copy link'}>
+            <Copy size={16} />
+          </button>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close replay" title="Close (Esc)">
+            <X size={18} />
+          </button>
+        </div>
       </header>
       {error && <p className="error pad">{error}</p>}
       {!detail && !error && <p className="muted pad">Loading conversation…</p>}
       {detail && (
         <>
+          <section className="summary" aria-label="Call summary">
+            <p>
+              <span className={`tag tag--${detail.session.exit_reason || 'live'}`}>
+                {detail.session.exit_reason ? EXIT_LABELS[detail.session.exit_reason] || detail.session.exit_reason : detail.summary.call_kind === 'unclosed' ? 'Unclosed' : 'In progress'}
+              </span>
+              {detail.summary.call_kind === 'ghost' && <span className="tag tag--ghost">ghost</span>}
+              {detail.summary.internal && <span className="tag tag--internal">internal user</span>}
+            </p>
+            <p>{detail.summary.story}</p>
+            {detail.summary.last_user_line && (
+              <p className="muted small">
+                Last user line: “{detail.summary.last_user_line}”
+              </p>
+            )}
+            {flaggedCount > 0 && (
+              <button type="button" className="btn btn--small" onClick={jumpToFlag}>
+                <SkipForward size={13} /> Jump to next flagged turn ({flaggedCount})
+              </button>
+            )}
+          </section>
           {detail.user && (
             <div className="pad pad--tight">
               <button type="button" className="link" onClick={() => setShowProfile((v) => !v)}>
@@ -210,9 +279,20 @@ export function SessionReplay({ sessionId, onClose, onDeleted }: { sessionId: st
                 </select>
               </label>
               <div className="row row--gap">
-                <button type="button" className="btn btn--ghost" onClick={remove} title="Delete this conversation">
-                  <Trash2 size={14} /> Delete
-                </button>
+                {confirmDelete ? (
+                  <>
+                    <button type="button" className="btn btn--ghost" onClick={remove}>
+                      Yes, delete for good
+                    </button>
+                    <button type="button" className="btn btn--ghost btn--plain" onClick={() => setConfirmDelete(false)}>
+                      Keep it
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" className="btn btn--ghost" onClick={() => setConfirmDelete(true)} title="Delete this conversation">
+                    <Trash2 size={14} /> Delete
+                  </button>
+                )}
                 <button type="button" className="btn" onClick={saveReview}>
                   {saved ? 'Saved' : 'Save review'}
                 </button>

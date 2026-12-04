@@ -281,3 +281,11 @@
 .admin-shell .lines q { font-weight: 600; overflow-wrap: anywhere; }
 .admin-shell .lines__links { display: flex; gap: 12px; flex-wrap: wrap; }
 @media (max-width: 760px) { .admin-shell .grid2 { grid-template-columns: 1fr; } .admin-shell .bars li { grid-template-columns: 1fr auto; } .admin-shell .bars .seg__bar { grid-column: 1 / -1; order: 3; } }
+
+/* ---- v2: replay ---- */
+.admin-shell .summary { padding: 12px 18px; display: grid; gap: 8px; border-bottom: 1px solid var(--a-line); background: var(--a-soft); }
+.admin-shell .summary p { margin: 0; }
+.admin-shell .summary .btn { justify-self: start; }
+.admin-shell .head-actions { display: flex; gap: 6px; align-items: flex-start; flex: 0 0 auto; }
+.admin-shell .btn--plain { border-color: transparent; color: var(--a-ink2); }
+.admin-shell .icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }

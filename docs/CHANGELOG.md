@@ -23,6 +23,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Only the auto-capture path changed. Values the model saves itself with `save_profile`, the recorder, `prompt.py` and the schema are untouched, and rows already stored are not edited (they are still cleaned at read time on the dashboard).
 - 126 tests pass (3 new).
 
+### Fixed: Render out-of-memory crash loop (2026-12-04)
+- Render reported `Ran out of memory (used over 512MB)` on the free plan right after a fresh build. A rebuild with open version ranges had pulled livekit-agents 1.9.1 / rtc 1.2.1; [`requirements.txt`](requirements.txt) now pins `livekit==1.2.0`, `livekit-agents==1.8.11`, `livekit-plugins-google==1.8.11` (the 2026-12-01 working versions).
+- [`token_server.py`](token_server.py) loads the admin API (SQLAlchemy, asyncpg, about 28 MB) on the first `/api/admin` request instead of at import; the idle token server went from about 83 MB to 58 MB in a local measurement. [`run_sts.py`](run_sts.py) sets `MALLOC_ARENA_MAX=2` for both child processes unless the environment already sets it.
+- Not verified on Render's Linux instance. If the service still exceeds 512 MB, the remaining fix is a larger instance. 127 tests pass (1 new).
+
 ## [Unreleased] - 2026-11-11
 
 ### Fixed (audit follow-up, 2026-11-12)

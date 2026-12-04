@@ -37,9 +37,19 @@ from typing import Any
 
 from livekit import api
 from sts_lab.config import StsSettings
-from sts_lab.db.admin_api import AdminDbRunner, handle_admin_request
 
-_admin_runner = AdminDbRunner()
+_admin_state: dict[str, Any] = {}
+_admin_lock = Lock()
+
+
+def _admin_api() -> tuple[Any, Callable[..., Any]]:
+    """Load the admin API on first use. SQLAlchemy and asyncpg cost about 28 MB, which an idle token server on a
+    512 MB instance should not carry just in case someone opens /admin."""
+    with _admin_lock:
+        if not _admin_state:
+            from sts_lab.db.admin_api import AdminDbRunner, handle_admin_request
+            _admin_state.update(runner=AdminDbRunner(), handle=handle_admin_request)
+    return _admin_state["runner"], _admin_state["handle"]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("sts_token_server")
@@ -138,7 +148,8 @@ class StsTokenHandler(BaseHTTPRequestHandler):
             return
         # Behind a reverse proxy the socket peer can look local; a forwarded header means it is not.
         client_ip = "proxied" if self.headers.get("X-Forwarded-For") else self.client_address[0]
-        resp = handle_admin_request(method, self.path, body, self.headers.get("X-Admin-Key"), _admin_runner,
+        runner, handle_admin_request = _admin_api()
+        resp = handle_admin_request(method, self.path, body, self.headers.get("X-Admin-Key"), runner,
                                     client_ip=client_ip)
         origin = self.headers.get("Origin", "*")
         self.send_response(resp.status)

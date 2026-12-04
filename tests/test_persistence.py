@@ -1134,3 +1134,22 @@ def test_unclear_role_is_not_stored_by_the_recorder(tmp_path: Path) -> None:
             await release_database(db)
 
     assert asyncio.run(go())["musical_role"] in (None, "")
+
+
+def test_token_server_does_not_load_the_database_stack_until_admin_is_used() -> None:
+    """The token server must stay light on a 512 MB instance: SQLAlchemy loads on the first /api/admin call."""
+    import subprocess
+    import sys
+    code = (
+        "import sys, types\n"
+        "cfg = types.ModuleType('sts_lab.config'); cfg.StsSettings = type('S', (), {})\n"  # no .env is read in this test
+        "sys.modules['sts_lab.config'] = cfg\n"
+        "import sts_lab.token_server as ts\n"
+        "assert 'sqlalchemy' not in sys.modules, 'database stack loaded at import'\n"
+        "runner, handle = ts._admin_api()\n"
+        "assert 'sqlalchemy' in sys.modules and callable(handle)\n"
+        "assert ts._admin_api()[0] is runner, 'the admin runner must be created once'\n"
+        "print('lazy-ok')\n")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
+                         cwd=str(Path(__file__).resolve().parent))
+    assert "lazy-ok" in out.stdout, out.stdout + out.stderr

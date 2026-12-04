@@ -52,6 +52,9 @@ def main() -> None:
     env["PYTHONUTF8"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
     env["GOOGLE_GENAI_API_VERSION"] = "v1beta"
+    # Fewer glibc malloc arenas: multi-threaded Python on Linux otherwise holds extra freed memory per thread, which
+    # matters on a 512 MB instance. A value set in the environment (for example on Render) still wins.
+    env.setdefault("MALLOC_ARENA_MAX", "2")
     existing_pythonpath = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{str(_parent_dir)}{os.pathsep}{str(_current_dir)}{os.pathsep}{existing_pythonpath}".rstrip(os.pathsep)
 

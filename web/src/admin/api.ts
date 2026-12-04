@@ -211,6 +211,7 @@ async function json<T>(path: string, init?: RequestInit): Promise<T> {
 export const adminApi = {
   authMode: () => json<{ auth_required: boolean }>('/api/admin/auth-mode'),
   metrics: (days: number, scope?: 'real' | 'all') => json<Metrics>(`/api/admin/metrics${qs({ days, scope: scope === 'real' ? 'real' : '' })}`),
+  audience: (days: number) => json<AudienceData>(`/api/admin/audience${qs({ days })}`),
   overview: (days: number) => json<OverviewData>(`/api/admin/overview${qs({ days })}`),
   funnel: (days: number) => json<FunnelData>(`/api/admin/funnel${qs({ days })}`),
   sessions: (params: Filters) => json<Paged<SessionRow>>(`/api/admin/sessions${qs(params)}`),
@@ -281,4 +282,26 @@ export interface OverviewData {
   exit_columns: string[];
   daily: { date: string; valid_calls: number; handoffs: number; reached_pitch_no_handoff: number; left_earlier: number }[];
   insights: { id: string; kind: string; n: number; text: string; stage?: number }[];
+}
+
+/* ---- audience ---- */
+export interface SegmentRow {
+  value: string;
+  calls: number;
+  users: number;
+  handoffs: number;
+  conversion_pct: number | null;
+  ci_low: number | null;
+  ci_high: number | null;
+  too_few: boolean;
+}
+
+export interface AudienceData {
+  window_days: number;
+  calls: number;
+  users: number;
+  min_segment_calls: number;
+  segments: Record<'role' | 'city' | 'referral' | 'taste' | 'occupation' | 'expectation' | 'comfort', SegmentRow[]>;
+  field_quality: Record<string, Record<string, number>>;
+  completeness: { filled_pct: number | null; valid_pct: number | null };
 }

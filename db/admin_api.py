@@ -141,6 +141,9 @@ def handle_admin_request(
             if path == "/api/admin/overview":
                 days = _int(query, "days", 30)
                 return _json(200, runner.run(lambda db: _with(db, lambda s: analytics.overview(s, days))))
+            if path == "/api/admin/audience":
+                days = _int(query, "days", 30)
+                return _json(200, runner.run(lambda db: _with(db, lambda s: analytics.audience(s, days))))
             if path == "/api/admin/funnel":
                 days = _int(query, "days", 30)
                 return _json(200, runner.run(lambda db: _with(db, lambda s: analytics.funnel(s, days))))
@@ -156,7 +159,8 @@ def handle_admin_request(
             if path == "/api/admin/users":
                 page, size = _int(query, "page", 1), _int(query, "page_size", 25)
                 args = dict(city=_first(query, "city"), role=_first(query, "role"),
-                            song=_first(query, "song"), q=_first(query, "q"))
+                            song=_first(query, "song"), q=_first(query, "q"),
+                            role_norm=_first(query, "role_norm"), city_norm=_first(query, "city_norm"))
                 return _json(200, runner.run(lambda db: _with(
                     db, lambda s: analytics.list_users(s, page=page, page_size=size, **args))))
             m = re.fullmatch(rf"/api/admin/users/{_ID}", path)

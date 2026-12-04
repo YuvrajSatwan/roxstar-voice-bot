@@ -259,3 +259,16 @@
   .admin-shell .matrix tbody th { display: block; width: 100%; padding: 8px 0; text-align: left; }
   .admin-shell .matrix tbody td:has(.muted) { display: none; }
 }
+
+/* ---- v2: Audience ---- */
+.admin-shell .seg h4 { margin: 0 0 8px; font-size: 13px; color: var(--a-ink2); }
+.admin-shell .seg ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.admin-shell .seg__top { display: flex; justify-content: space-between; gap: 8px; }
+.admin-shell .seg__bar { background: var(--a-soft); border-radius: 999px; height: 6px; overflow: hidden; margin: 3px 0; }
+.admin-shell .seg__bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--a-accent), var(--a-accent2)); }
+.admin-shell .seg__meta { font-size: 12px; }
+.admin-shell .seg .is-faint { opacity: 0.75; }
+.admin-shell .quality th, .admin-shell .quality td { white-space: normal; text-align: center; }
+.admin-shell .quality tbody th { text-align: left; text-transform: none; letter-spacing: 0; color: var(--a-ink); font-size: 13px; }
+.admin-shell .quality td.bad { color: var(--a-bad); font-weight: 800; }
+@media (max-width: 760px) { .admin-shell .quality td { text-align: right; } }

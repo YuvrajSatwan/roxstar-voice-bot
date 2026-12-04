@@ -188,3 +188,74 @@
 @media (max-width: 380px) {
   .kpis { grid-template-columns: 1fr; }
 }
+
+/* ---- v2: Health, Funnel, charts, states (all scoped to .admin-shell) ---- */
+.admin-shell .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.admin-shell .small { font-size: 12.5px; margin: 10px 0 0; }
+.admin-shell .card h3 + .small { margin: -6px 0 12px; }
+.admin-shell .link--text { font-size: inherit; text-align: left; color: inherit; text-decoration: underline; text-decoration-color: var(--a-line); text-underline-offset: 3px; }
+.admin-shell .link--text:hover { color: var(--a-accent); }
+.admin-shell :focus-visible { outline: 2px solid var(--a-accent); outline-offset: 2px; }
+
+.admin-shell .insights ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.admin-shell .insight { display: flex; gap: 10px; align-items: flex-start; background: var(--a-card); border: 1px solid var(--a-line); border-left: 4px solid var(--a-accent); border-radius: 10px; padding: 10px 14px; font-size: 14px; }
+.admin-shell .insight svg { flex: 0 0 auto; margin-top: 3px; color: var(--a-accent); }
+.admin-shell .insight--data_quality { border-left-color: var(--a-warn); }
+.admin-shell .insight--data_quality svg { color: var(--a-warn); }
+
+.admin-shell .hero { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) auto; gap: 18px; align-items: center; border-left: 6px solid var(--a-accent); }
+.admin-shell .hero__value { display: block; font-size: 44px; line-height: 1.1; letter-spacing: -0.02em; margin: 4px 0; }
+.admin-shell .hero__sub { margin: 0; color: var(--a-ink2); }
+.admin-shell .hero__delta { display: flex; gap: 8px; align-items: flex-start; color: var(--a-ink2); font-weight: 600; }
+.admin-shell .hero__delta svg { flex: 0 0 auto; margin-top: 2px; }
+.admin-shell .hero__delta.is-up { color: var(--a-ok); }
+.admin-shell .hero__delta.is-down { color: var(--a-bad); }
+
+.admin-shell .kpi--click { text-align: left; font: inherit; color: inherit; cursor: pointer; border-top: 1px solid var(--a-line); border-right: 1px solid var(--a-line); border-bottom: 1px solid var(--a-line); }
+.admin-shell .kpi--click:hover { background: var(--a-hover); }
+.admin-shell .kpi__value { font-weight: 800; }
+
+.admin-shell .skeleton-wrap { display: grid; gap: 12px; }
+.admin-shell .skeleton { height: 72px; border-radius: 12px; background: linear-gradient(90deg, var(--a-soft), var(--a-hover), var(--a-soft)); background-size: 200% 100%; animation: a-shimmer 1.4s linear infinite; }
+@keyframes a-shimmer { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .admin-shell .skeleton { animation: none; } }
+.admin-shell .state { padding: 22px 8px; text-align: center; display: grid; gap: 10px; justify-items: center; }
+
+.admin-shell .chart-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.admin-shell .chart { display: block; max-width: none; }
+.admin-shell .chart__grid { stroke: var(--a-line); stroke-width: 1; }
+.admin-shell .chart__tick { fill: var(--a-ink3); font-size: 11px; }
+.admin-shell .chart__bar { cursor: pointer; outline-offset: 2px; }
+.admin-shell .chart__bar:hover rect, .admin-shell .chart__bar:focus rect { opacity: 0.8; }
+.admin-shell .seg-handoff, .admin-shell .sw--handoff { fill: var(--a-ok); background: var(--a-ok); }
+.admin-shell .seg-pitch { fill: var(--a-card); }
+.admin-shell .seg-pitch-line { stroke: var(--a-warn); }
+.admin-shell .seg-left, .admin-shell .sw--left { fill: var(--a-ink3); background: var(--a-ink3); }
+.admin-shell .legend { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 8px 0 0; margin: 0; font-size: 12.5px; color: var(--a-ink2); }
+.admin-shell .legend li { display: flex; align-items: center; gap: 6px; }
+.admin-shell .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; }
+.admin-shell .sw--pitch { background: repeating-linear-gradient(45deg, var(--a-warn) 0 2px, var(--a-card) 2px 5px); border: 1px solid var(--a-warn); }
+
+.admin-shell .matrix th, .admin-shell .matrix td { white-space: normal; }
+.admin-shell .matrix tbody th { text-align: left; font-size: 13px; text-transform: none; letter-spacing: 0; color: var(--a-ink); }
+.admin-shell .matrix .cell { text-align: center; position: relative; background: linear-gradient(var(--a-soft), var(--a-soft)) no-repeat left / var(--fill, 0%) 100%; }
+.admin-shell .cell__btn { border: 0; background: none; color: var(--a-ink); font: inherit; font-weight: 800; cursor: pointer; padding: 4px 12px; border-radius: 6px; text-decoration: underline; text-decoration-color: var(--a-line); }
+.admin-shell .cell__btn:hover { background: var(--a-hover); }
+.admin-shell .tag--leak { margin-left: 8px; background: rgba(192, 57, 43, 0.14); color: var(--a-bad); }
+.admin-shell .tag--ghost { margin-left: 6px; background: var(--a-soft); color: var(--a-ink2); }
+.admin-shell .tag--internal { background: var(--a-soft); color: var(--a-ink2); font-size: 11px; }
+.admin-shell .tag--flag { background: rgba(192, 57, 43, 0.14); color: var(--a-bad); }
+.admin-shell .chip--btn { border: 1px solid var(--a-line); color: var(--a-ink); font: inherit; cursor: pointer; }
+.admin-shell .chip--btn:hover:not(:disabled) { background: var(--a-hover); }
+.admin-shell .chip--btn:disabled { cursor: default; opacity: 0.6; }
+
+@media (max-width: 1000px) {
+  .admin-shell .hero { grid-template-columns: 1fr; }
+}
+@media (max-width: 760px) {
+  .admin-shell .hero__value { font-size: 36px; }
+  .admin-shell .insight { font-size: 13.5px; }
+  .admin-shell .matrix .cell { background: none; }
+  .admin-shell .matrix tbody th { display: block; width: 100%; padding: 8px 0; text-align: left; }
+  .admin-shell .matrix tbody td:has(.muted) { display: none; }
+}

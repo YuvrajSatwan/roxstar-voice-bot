@@ -2,9 +2,8 @@ import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { adminApi, type UserDetail } from './api';
 import { EXIT_LABELS } from './constants';
+import { fmtDate, fmtDuration } from './format';
 
-const fmtDate = (iso: string | null) => (iso ? new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '–');
-const fmtDuration = (s: number | null) => (s === null ? '–' : s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${Math.round(s)}s`);
 
 
 export function ProfileGrid({ user }: { user: UserDetail['user'] }) {

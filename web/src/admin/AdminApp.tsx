@@ -174,7 +174,9 @@ function Sessions({ params, patch, onOpen, refreshKey }: { params: UrlParams; pa
                     <td data-label="Started">{fmtDate(s.started_at)}</td>
                     <td data-label="User">
                       {s.user_name || '–'}
-                      {s.user_location ? <span className="muted"> · {s.user_location}</span> : null}
+                      {s.user_location ? (
+                        s.city_norm && s.city_norm !== 'unknown' ? <span className="muted"> · {s.city_norm}</span> : <span className="muted" title={`Stored as: ${s.user_location}`}> · city unclear</span>
+                      ) : null}
                       {s.internal ? <span className="tag tag--internal"> internal</span> : null}
                     </td>
                     <td data-label="Role">{s.role_norm && s.role_norm !== 'unknown' ? s.role_norm : s.musical_role ? <span className="muted" title={`Stored as: ${s.musical_role}`}>unclear</span> : '–'}</td>
@@ -341,6 +343,10 @@ export function AdminApp() {
   const openId = params.session || null;
   const openUserId = params.user || null;
   const [refreshKey, setRefreshKey] = useState(0);
+  useEffect(() => {
+    // On a narrow screen the tab bar scrolls; keep the active tab visible.
+    document.querySelector('.tab--on')?.scrollIntoView?.({ inline: 'center', block: 'nearest' });
+  }, [tab, authed]);
   const [dark, setDark] = useState<boolean>(() => {
     try {
       return localStorage.getItem('roxstar_admin_theme') === 'dark';

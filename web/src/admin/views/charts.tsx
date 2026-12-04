@@ -17,7 +17,7 @@ export function DailyBars({ daily, onPick }: { daily: OverviewData['daily']; onP
   const W = left + daily.length * (barW + gap) + gap;
   const y = (v: number) => top + (H - top - bottom) * (1 - v / niceMax);
   const label = `Valid calls per day, stacked by outcome. ${daily.length} days, ${daily.reduce((a, d) => a + d.valid_calls, 0)} calls in total.`;
-  const every = Math.ceil(daily.length / 10);
+  const every = Math.ceil(40 / (barW + gap)); // about 40px per date label so neighbours never collide
   return (
     <div className="chart-scroll">
       <svg className="chart" width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={label}>
@@ -53,7 +53,7 @@ export function DailyBars({ daily, onPick }: { daily: OverviewData['daily']; onP
                 acc += n;
                 return <rect key={name} x={x} y={yy} width={barW} height={h} className={cls.startsWith('url') ? undefined : cls} fill={cls.startsWith('url') ? cls : undefined} rx="2" />;
               })}
-              {(i % every === 0 || i === daily.length - 1) && (
+              {((i % every === 0 && daily.length - 1 - i >= every) || i === daily.length - 1) && (
                 <text x={x + barW / 2} y={H - 6} textAnchor="middle" className="chart__tick">
                   {d.date.slice(5)}
                 </text>

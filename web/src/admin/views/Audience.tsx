@@ -59,12 +59,12 @@ export function Audience({ days, refreshKey, onDrill }: { days: number; refreshK
                   {rows.map((r) => (
                     <li key={r.value} className={r.too_few ? 'is-faint' : ''}>
                       <div className="seg__top">
-                        {filter && r.value !== 'unknown' ? (
+                        {filter && r.value !== 'unknown' && r.value !== 'other or unverified' ? (
                           <button type="button" className="link link--text" onClick={() => onDrill({ scope: 'real', days, [filter]: r.value })}>
                             {r.value}
                           </button>
                         ) : (
-                          <span>{r.value === 'unknown' ? 'Unknown or unusable' : r.value}</span>
+                          <span>{r.value === 'unknown' ? 'Unknown or unusable' : r.value === 'other or unverified' ? 'Other or unverified' : r.value}</span>
                         )}
                         <strong>{r.calls}</strong>
                       </div>

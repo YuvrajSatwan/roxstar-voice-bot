@@ -1066,3 +1066,18 @@ async def _users_page(url: str) -> list[dict]:
             return (await analytics.list_users(s, page_size=50))["items"]
     finally:
         await release_database(db)
+
+
+def test_audience_puts_unrecognised_cities_in_one_bucket_and_replay_user_has_completeness(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    sids = [_run_session(url, identity=f"c{i}", fields={"location": place}) for i, place in
+            enumerate(["Dekhte Hain", "Rahul", "Pune"])]
+    runner = _admin(url)
+    try:
+        a = json.loads(_call(runner, "GET", "/api/admin/audience").body)
+        cities = {c["value"]: c["calls"] for c in a["segments"]["city"]}
+        assert cities == {"Pune": 1, "other or unverified": 2}
+        detail = json.loads(_call(runner, "GET", f"/api/admin/sessions/{sids[2]}").body)
+        assert isinstance(detail["user"]["completeness"], int) and detail["user"]["session_count"] == 1
+    finally:
+        runner.close()

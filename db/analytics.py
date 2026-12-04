@@ -577,8 +577,12 @@ def _segment_values(verdicts: dict[str, dict[str, Any]]) -> dict[str, list[str]]
     out: dict[str, list[str]] = {}
     for dim, field in _SEGMENT_FIELDS.items():
         v = verdicts[field]
-        keep = v["status"] in (norm.VALID, norm.NORMALISED) or (dim == "city" and v["status"] == norm.UNVERIFIED)
-        out[dim] = [v["value"]] if keep and v["value"] else ["unknown"]
+        if v["status"] in (norm.VALID, norm.NORMALISED) and v["value"]:
+            out[dim] = [v["value"]]
+        elif dim == "city" and v["status"] == norm.UNVERIFIED:
+            out[dim] = ["other or unverified"]   # plausible but not a city we recognise: never its own segment
+        else:
+            out[dim] = ["unknown"]
     taste = verdicts["music_taste"]
     out["taste"] = list(taste["value"]) if taste["value"] else ["unknown"]
     return out
@@ -610,7 +614,7 @@ async def audience(s: AsyncSession, days: int = 30) -> dict[str, Any]:
     segments = {}
     for dim, table in segs.items():
         rows = []
-        for b in sorted(table.values(), key=lambda x: (x["value"] == "unknown", -x["calls"], x["value"])):
+        for b in sorted(table.values(), key=lambda x: (x["value"] in ("unknown", "other or unverified"), -x["calls"], x["value"])):
             enough = b["calls"] >= MIN_SEGMENT_CALLS
             ci = wilson_interval(b["handoffs"], b["calls"]) if enough else None
             rows.append({"value": b["value"], "calls": b["calls"], "users": len(b["users"]), "handoffs": b["handoffs"],
@@ -822,7 +826,7 @@ async def get_session(s: AsyncSession, session_id: str) -> dict[str, Any] | None
         "last_simran_line": last("Simran"), "last_user_line": last("User"),
         "story": _call_story(kind, sess.exit_reason, sess.final_stage or 1, sess.duration_seconds, user_turns, ex["missed"]),
     }
-    return {"session": sess.to_dict(), "user": user.to_dict() if user else None,
+    return {"session": sess.to_dict(), "user": await _user_row(s, user) if user else None,
             "messages": [m.to_dict() for m in msgs], "extraction": ex, "summary": summary,
             "neighbors": {"older": older, "newer": newer}}
 

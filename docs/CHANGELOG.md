@@ -23,6 +23,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Only the auto-capture path changed. Values the model saves itself with `save_profile`, the recorder, `prompt.py` and the schema are untouched, and rows already stored are not edited (they are still cleaned at read time on the dashboard).
 - 126 tests pass (3 new).
 
+### Changed: "ye bataiye" is no longer flagged (2026-12-04)
+- The recorder ([`db/recorder.py`](db/recorder.py)) and the repair script ([`db/maintenance.py`](db/maintenance.py)) no longer add the automatic "interview-style phrase" flag, and the Quality tab no longer lists those lead-ins. Automatic flags of that kind already stored are hidden when read (flag counts, the Flagged filter, the replay, the export); no row was edited. A flag a reviewer sets by hand with that reason still counts. The "repeated line" auto-flag is unchanged. 131 tests pass.
+
 ### Fixed: Render out-of-memory crash loop (2026-12-04)
 - Render reported `Ran out of memory (used over 512MB)` on the free plan right after a fresh build. A rebuild with open version ranges had pulled livekit-agents 1.9.1 / rtc 1.2.1; [`requirements.txt`](requirements.txt) now pins `livekit==1.2.0`, `livekit-agents==1.8.11`, `livekit-plugins-google==1.8.11` (the 2026-12-01 working versions).
 - [`token_server.py`](token_server.py) loads the admin API (SQLAlchemy, asyncpg, about 28 MB) on the first `/api/admin` request instead of at import; the idle token server went from about 83 MB to 58 MB in a local measurement. [`run_sts.py`](run_sts.py) sets `MALLOC_ARENA_MAX=2` for both child processes unless the environment already sets it.

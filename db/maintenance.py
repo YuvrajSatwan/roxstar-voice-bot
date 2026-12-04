@@ -59,8 +59,6 @@ async def repair(db) -> dict[str, int]:
                     tag = note = None
                     if len(norm) >= 25 and norm in seen:
                         tag, note = "repeated_turn", "Auto: Simran repeated an earlier line word for word."
-                    elif rules.INTERVIEW_PHRASE.search(m.transcript):
-                        tag, note = "interview_phrase", "Auto: interview-style lead-in (ye bataiye)."
                     if tag:
                         m.flagged_issue, m.admin_tag, m.flag_note = True, tag, note
                         stats["flags_added"] += 1

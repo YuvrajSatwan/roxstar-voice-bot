@@ -346,8 +346,6 @@ class SessionRecorder:
         norm = "".join(ch for ch in text.lower() if ch.isalnum())
         if len(norm) >= 25 and norm in self._assistant_texts:
             flag_tag, flag_note = "repeated_turn", "Auto: Simran repeated an earlier line word for word."
-        elif rules.INTERVIEW_PHRASE.search(text):
-            flag_tag, flag_note = "interview_phrase", "Auto: interview-style lead-in (ye bataiye)."
         self._assistant_texts.append(norm)
 
         msg = self._new_message("Simran", text, ttft_ms=ttft, tokens_per_second=tps, audio_duration_seconds=dur,

@@ -194,5 +194,6 @@ def clean_answer(field: str, text: str) -> str | None:
 
 AUTO_KEY = "_auto"
 
-# "ye bataiye", "yeh bata do", "aur ye bataayiye": an interview-style lead-in the persona forbids.
+# "ye bataiye", "yeh bata do", "aur ye bataayiye". No longer flagged automatically (it is normal for Simran to say);
+# kept so the pattern can still be used for analysis.
 INTERVIEW_PHRASE = re.compile(r"\b(?:aur\s+)?yeh?\s+bata(?:a)?\s*(?:iye|yiye|yeiye|o|do)\b|\bbatayeiye\b", re.IGNORECASE)

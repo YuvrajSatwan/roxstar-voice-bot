@@ -540,7 +540,7 @@ def test_auto_flags_stage_and_exit_from_transcript(tmp_path: Path) -> None:
     sid = asyncio.run(go())
     sess, _user, msgs = _fetch(url, sid)
     tags = [m.admin_tag for m in msgs if m.speaker == "Simran"]
-    assert tags == ["interview_phrase", None, "repeated_turn", None]
+    assert tags == [None, None, "repeated_turn", None]   # "ye bataiye" is normal and is no longer flagged
     assert all(m.flagged_issue for m in msgs if m.admin_tag)
     assert sess.final_stage == 4
     assert sess.exit_reason == "two_decline_exit"  # detected from her exit excuse, no tool call needed
@@ -641,14 +641,14 @@ def test_maintenance_repairs_old_rows(tmp_path: Path) -> None:
                 m0 = (await s.execute(select(Message).where(Message.session_id == sid, Message.turn_index == 0))).scalar_one()
                 m2 = (await s.execute(select(Message).where(Message.session_id == sid, Message.turn_index == 2))).scalar_one()
                 assert m0.ttft_ms is None and m0.tokens_per_second is None
-                assert m2.flagged_issue and m2.admin_tag == "interview_phrase"
+                assert not m2.flagged_issue   # "ye bataiye" is not flagged any more, not even by the repair script
                 assert sess.total_turns == 4 and sess.avg_ttft_ms == 250.0
             return stats
         finally:
             await release_database(db)
 
     stats = asyncio.run(damage_and_repair())
-    assert stats["metrics_cleared"] >= 1 and stats["flags_added"] == 1
+    assert stats["metrics_cleared"] >= 1 and stats["flags_added"] == 0
 
 
 def test_capture_rate_counts_only_questions_that_were_asked(tmp_path: Path) -> None:
@@ -1192,9 +1192,12 @@ def test_dashboard_only_server_serves_admin_and_refuses_calls() -> None:
         "base = f'http://127.0.0.1:{port}'\n"
         "def call(path, data=None, key=None):\n"
         "    req = urllib.request.Request(base + path, data=data, headers={'Content-Type': 'application/json', **({'X-Admin-Key': key} if key else {})})\n"
-        "    try:\n"
-        "        r = urllib.request.urlopen(req, timeout=30); return r.status, r.read()\n"
-        "    except urllib.error.HTTPError as e: return e.code, e.read()\n"
+        "    for attempt in range(4):  # a Windows socket can be aborted under load; retry connection errors only\n"
+        "        try:\n"
+        "            r = urllib.request.urlopen(req, timeout=30); return r.status, r.read()\n"
+        "        except urllib.error.HTTPError as e: return e.code, e.read()\n"
+        "        except (ConnectionError, urllib.error.URLError):\n"
+        "            if attempt == 3: raise\n"
         "assert call('/health')[0] == 200\n"
         "assert call('/api/admin/overview')[0] == 401\n"
         "st, body = call('/api/admin/overview?days=7', key='k'); assert st == 200 and json.loads(body)['hero']['valid_calls'] == 0, (st, body)\n"
@@ -1203,3 +1206,63 @@ def test_dashboard_only_server_serves_admin_and_refuses_calls() -> None:
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=90,
                          cwd=str(Path(__file__).resolve().parent))
     assert "dash-ok" in out.stdout, out.stdout + out.stderr
+
+
+# ------------------------------------------------------------ "ye bataiye" is no longer flagged
+def test_old_automatic_interview_flags_are_hidden_but_manual_ones_and_repeats_stay(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    a = _run_session(url, identity="F1", exit_reason="user_disconnected", turns=2)
+    b = _run_session(url, identity="F2", exit_reason="user_disconnected", turns=2)
+
+    async def plant() -> tuple[str, str, str]:
+        """Rows as the old recorder wrote them: an automatic interview flag, a repeat flag and a manual interview flag."""
+        db = await acquire_database(url)
+        try:
+            async with db.session() as s:
+                ma = (await s.execute(select(Message).where(Message.session_id == a, Message.speaker == "Simran")
+                                      .order_by(Message.turn_index))).scalars().all()
+                mb = (await s.execute(select(Message).where(Message.session_id == b, Message.speaker == "Simran")
+                                      .order_by(Message.turn_index))).scalars().all()
+                ma[0].flagged_issue, ma[0].admin_tag, ma[0].flag_note = True, "interview_phrase", "Auto: interview-style lead-in (ye bataiye)."
+                ma[1].flagged_issue, ma[1].admin_tag, ma[1].flag_note = True, "repeated_turn", "Auto: Simran repeated an earlier line word for word."
+                mb[0].flagged_issue, mb[0].admin_tag, mb[0].flag_note = True, "interview_phrase", "reviewer thinks this is too pushy"
+                await s.commit()
+                return ma[0].id, ma[1].id, mb[0].id
+        finally:
+            await release_database(db)
+
+    auto_interview, repeat, manual = asyncio.run(plant())
+    runner = _admin(url)
+    try:
+        m = json.loads(_call(runner, "GET", "/api/admin/metrics?days=30").body)
+        assert m["flagged_turns"] == 2                      # the repeat and the manual flag; the automatic one is hidden
+        flagged = {i["session_id"] for i in json.loads(_call(runner, "GET", "/api/admin/sessions?flagged=1").body)["items"]}
+        assert flagged == {a, b}
+        detail = {x["id"]: x for x in json.loads(_call(runner, "GET", f"/api/admin/sessions/{a}").body)["messages"]}
+        assert detail[auto_interview]["flagged_issue"] is False and detail[auto_interview]["admin_tag"] is None
+        assert detail[repeat]["flagged_issue"] is True
+        summary = json.loads(_call(runner, "GET", f"/api/admin/sessions/{a}").body)["summary"]
+        assert [f["id"] for f in summary["flagged_turns"]] == [repeat]
+        q = json.loads(_call(runner, "GET", "/api/admin/quality?days=30").body)
+        assert {f["reason"]: f["count"] for f in q["flags"]["by_reason"]} == {"repeated_turn": 1, "interview_phrase": 1}
+        assert "interview_phrases" not in q
+        exported = json.loads(_call(runner, "POST", "/api/admin/export", {"format": "json", "flagged_only": True}).body)
+        assert {r["admin_tag"] for r in exported["rows"]} == {"repeated_turn", "interview_phrase"} and exported["count"] == 2
+    finally:
+        runner.close()
+
+
+def test_recorder_no_longer_flags_ye_bataiye(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+
+    async def go() -> str:
+        rec = SessionRecorder(room_name="r", identity="Ana", database_url=url)
+        rec.start()
+        rec.record_assistant_turn("Aur ye bataiye, aap kahan se ho waise?")
+        rec.record_user_turn("delhi")
+        rec._t0 -= 60
+        await rec.close()
+        return rec.session_id
+
+    _sess, _user, msgs = _fetch(url, asyncio.run(go()))
+    assert not any(m.flagged_issue for m in msgs)

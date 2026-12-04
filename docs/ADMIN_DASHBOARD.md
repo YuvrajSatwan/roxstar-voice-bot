@@ -29,6 +29,7 @@ Add to `.env` (see `.env.example`):
 | :--- | :--- |
 | `DATABASE_URL` | Default: the SQLite file `sts_lab.db` in the project folder. For production: `postgresql://user:pw@host:5432/roxstar_sts` (rewritten to `asyncpg` automatically). |
 | `STS_DB_ENABLED` | `true` (default) or `false` to disable logging. |
+| `ADMIN_INTERNAL_IDENTITIES` | Optional. Comma-separated user ids, identities, typed names or visitor ids that count as internal/test traffic (kept out of conversion). Prefix an entry with `!` to force a user to count as real. Users on neither list are internal once they have 5+ sessions. |
 | `ADMIN_API_KEY` | Optional in development. Empty: the dashboard opens with no key, but only for requests from the same machine (anyone else gets `403`). Set: every request needs `X-Admin-Key`. **Set it before exposing the server.** |
 
 Run as usual (`python run_sts.py`, `npm --prefix web run dev`) and open `http://127.0.0.1:5175/admin`. With no `ADMIN_API_KEY` it opens straight away; with one, enter the key. In the Docker/Render build the same page is served by the token server at `/admin`.
@@ -55,29 +56,43 @@ If `ADMIN_API_KEY` is set, all requests need header `X-Admin-Key: <ADMIN_API_KEY
 
 | Method and path | Purpose |
 | :--- | :--- |
-| `GET /api/admin/metrics?days=30` | KPIs: total calls, completion (reached Phase 4), duet and solo conversion, 2-decline and abandoned rates, avg duration, TTFT p50/p95, flagged turns, exit reason counts |
+| `GET /api/admin/metrics?days=30&scope=real` | KPIs: total calls, completion (reached Phase 4), duet and solo conversion, 2-decline and abandoned rates, avg duration, TTFT p50/p95, flagged turns, exit reason counts |
 | `GET /api/admin/funnel?days=30` | Stage counts with drop-off % and a per-day trend (calls, conversion, TTFT p50/p95) |
-| `GET /api/admin/sessions?page&page_size&exit_reason&q&role&date_from&date_to&flagged` | Paginated sessions (`q` searches name, identity, room) |
-| `GET /api/admin/sessions/{id}` | Full timeline with per-turn latency, captured fields and flags |
+| `GET /api/admin/sessions?page&page_size&exit_reason&q&role&date_from&date_to&flagged` | Paginated sessions (`q` searches name, identity, room). Extra filters: `final_stage`, `min_stage`, `outcome=handoff\|no_handoff`, `call_kind=valid\|ghost\|unclosed\|live`, `scope=real`, `days`, `role_norm=listener\|singer\|both\|unknown`, `city_norm`. The same filters work on `/export`. Rows include `role_norm`, `city_norm`, `call_kind`, `internal` |
+| `GET /api/admin/sessions/{id}` | Full timeline with per-turn latency, captured fields and flags, plus `summary` (plain-language story, missed fields, flagged turns) and `neighbors` (older and newer call) |
 | `GET /api/admin/users?page&city&role&song&q` | Users plus breakdowns (roles, top cities, top songs) |
 | `POST /api/admin/messages/{id}/flag` | Body `{"reason": "latency_spike\|hallucination\|persona_break\|missed_turn\|too_long\|interrupted\|repeated_turn\|interview_phrase\|other", "flagged": true, "note": "..."}` |
 | `POST /api/admin/sessions/{id}/review` | Body `{"notes": "...", "rating": 1-5}` |
 | `GET /api/admin/users/{id}` | One user with every field, completeness and all their conversations |
 | `POST /api/admin/sessions/{id}/delete` | Permanently delete one conversation and its messages |
+| `GET /api/admin/overview?days=30` | Health and Funnel payload: `hero` (handoff conversion with n, 95% interval, previous period, `reliable`/`comparable`), `stages`, `stage_exit` matrix, `excluded` calls, `daily` outcome split and generated `insights`. Real, valid calls only |
+| `GET /api/admin/audience?days=30` | Canonical segments (role, city, referral, taste, occupation, expectation, comfort) with calls, handoffs, conversion and range (from 5 calls), plus answer quality per field and valid-only completeness |
+| `GET /api/admin/quality?days=30` | Flags by reason, repeated Simran lines with example calls, words per turn, questions per turn, speech speed, response percentiles (only from 30 samples) |
 | `GET /api/admin/flag-reasons` | Allowed flag reasons |
 | `POST /api/admin/export` | Body `{"format": "csv\|json", "flagged_only": false, ...session filters}`. CSV cells that start with `= + - @` are prefixed with `'` to block spreadsheet formula injection. |
 
 ## 5. Dashboard
 
-* **Overview:** six KPI cards, the Phase 1 to 4 funnel with drop-off percentages (red at 30% or more), exit reasons, and a daily trend table.
-* **Conversations:** filters, pagination, CSV/JSON export, and a replay drawer with chat bubbles, `⚡ TTFT` badges, pills for fields captured on each turn, a flag menu with reasons, reviewer notes, and a 1 to 5 rating.
-* **Users:** city, role and song filters with clickable breakdown lists.
-* Light and dark theme toggle. The key is kept in `sessionStorage` (cleared when the tab closes). The admin bundle is code-split, so the user studio is unchanged.
+State (tab, time window, filters, open call or user) is kept in the URL, so any view can be bookmarked or shared.
+
+* **Health:** one hero number (handoff conversion, with n, a 95% range and the change against the previous period), generated insights (for example the biggest leak), four supporting KPIs and daily bars split by outcome. With fewer than 10 valid calls it shows counts and says "too few" instead of a percentage.
+* **Funnel:** how far valid calls get, and a phase x exit-reason matrix. Every number opens exactly those calls in Conversations. Ghost, unclosed, in-progress and internal calls sit in their own band and never count towards a percentage.
+* **Audience:** who calls (role, city, referral, taste, work, goal, comfort) with calls and conversion per segment (a rate only from 5 calls), and how trustworthy the saved answers are (valid, cleaned up, unverified, refused, asked back, unusable).
+* **Quality:** flags by reason, lines Simran repeats (with example calls), words per turn against the persona limit, questions per turn, speech speed, and response time once there are 30 samples.
+* **Conversations:** filters for phase, outcome, call kind, role and city (cleaned values), dates and flags; CSV/JSON export. **Replay:** summary, jump to next flagged turn, older/newer call (`[` and `]`), copy link, `Esc` to close.
+* **Users:** role and city breakdowns use cleaned values.
+* Light and dark theme toggle. The key is kept in `sessionStorage`. The admin bundle is code-split; styles are scoped under `.admin-shell`.
+
+## 5b. How call classes and cleaned values work
+
+* **Valid call:** the user spoke at least once and the call lasted 15 s or more. A handoff is always valid. **Ghost:** no user turn or under 15 s. **Unclosed:** no exit reason and started more than 30 minutes ago. **Live:** no exit reason, recent.
+* **Internal user:** listed in `ADMIN_INTERNAL_IDENTITIES`, or 5+ sessions, unless listed with `!`.
+* **Cleaned values** ([`db/normalize.py`](../db/normalize.py)) are computed when read and never stored: Roman and Devanagari aliases map to one value ("दोनों" and "both" are `both`; "bombay" is Mumbai), and sentences, questions back to Simran, refusals, greetings, keyboard mash, masked text, and states or countries in a city field are marked unusable. A value that looks real but is not in our lists is `unverified` and is shown, but not counted as valid. The word lists are finite: expect misses on unusual spellings.
 
 ## 6. Tests
 
 ```bash
-py -m pytest tests/ -v            # includes tests/test_persistence.py (29 tests)
+py -m pytest tests/ -v            # 123 tests: tests/test_persistence.py, tests/test_admin_normalize.py and the onboarding suites
 npm --prefix web run build
 ```
 
@@ -98,7 +113,7 @@ npm --prefix web run build
 2. **`identity` is `typed name~visitor id`** (a random per-browser id kept in localStorage), so two people with the same name are separate users, but one person on two browsers is two users. Switch to the Roxstar user ID when it exists (`token_server.py` sets the identity).
 3. **No session resume.** A reconnect creates a new session row.
 4. **Exit detection from voice.** The 2-decline exit is only labelled `two_decline_exit` when the backend triggers it (chat or decline event). If the model ends the call on its own from voice, the session is labelled `user_disconnected` or `abandoned`.
-5. **Aggregations run in Python** so they work on SQLite and PostgreSQL. This is fine up to tens of thousands of sessions per month; move the rollups to SQL views beyond that.
+5. **Aggregations still run in Python** so they work on SQLite and PostgreSQL (cleaned values and call classes need Python). The per-user query loop is gone (one grouped query now) and `metrics()` no longer reads user transcripts, but audience, quality and overview read every call and message in the window. Fine up to tens of thousands of sessions per month; move rollups to SQL views beyond that. The filter id-lists for `scope` and `*_norm` are plain `IN` lists, also fine at that scale.
 6. **The legacy `.sts_users.json` store is unchanged** and still does small synchronous writes from `save_profile`. Remove it once the database is the source of truth for returning users (this also fixes the dead returning-user recognition noted in the project review).
 7. **CORS** on the token server still reflects any origin. The admin routes are protected by the key, but restrict origins before going public.
 8. **Admin without a key is loopback-only.** A request carrying `X-Forwarded-For` is treated as non-local and refused, so a reverse proxy cannot expose it. Still set `ADMIN_API_KEY` in production.

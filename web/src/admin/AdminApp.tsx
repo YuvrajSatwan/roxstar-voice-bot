@@ -5,21 +5,19 @@ import {
   adminApi,
   adminKey,
   type Filters,
-  type FunnelData,
-  type Metrics,
   type Paged,
   type SessionRow,
   type UsersData,
 } from './api';
 import { EXIT_LABELS } from './constants';
+import { fmtDate, fmtDuration, fmtMs } from './format';
 import { SessionReplay } from './SessionReplay';
 import { UserDrawer } from './UserDrawer';
+import { useUrlState, type UrlParams } from './useUrlState';
+import { Funnel } from './views/Funnel';
+import { Health } from './views/Health';
+import type { Drill } from './views/parts';
 import './admin.css';
-
-
-const fmtDuration = (s: number | null) => (s === null ? '–' : s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${Math.round(s)}s`);
-const fmtMs = (v: number | null) => (v === null ? '–' : v >= 1000 ? `${(v / 1000).toFixed(1)}s` : `${Math.round(v)}ms`);
-const fmtDate = (iso: string | null) => (iso ? new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '–');
 
 function KeyGate({ onSubmit, error }: { onSubmit: (key: string) => void; error: string }) {
   const [value, setValue] = useState('');
@@ -42,147 +40,6 @@ function KeyGate({ onSubmit, error }: { onSubmit: (key: string) => void; error: 
   );
 }
 
-function Kpi({ label, value, hint }: { label: string; value: string; hint?: string }) {
-  return (
-    <div className="kpi">
-      <span className="kpi__label">{label}</span>
-      <strong className="kpi__value">{value}</strong>
-      {hint && <span className="kpi__hint">{hint}</span>}
-    </div>
-  );
-}
-
-function Overview({ days, refreshKey }: { days: number; refreshKey: number }) {
-  const [metrics, setMetrics] = useState<Metrics | null>(null);
-  const [funnel, setFunnel] = useState<FunnelData | null>(null);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    let alive = true;
-    setError('');
-    Promise.all([adminApi.metrics(days), adminApi.funnel(days)])
-      .then(([m, f]) => {
-        if (alive) {
-          setMetrics(m);
-          setFunnel(f);
-        }
-      })
-      .catch((e: Error) => alive && setError(e.message));
-    return () => {
-      alive = false;
-    };
-  }, [days, refreshKey]);
-
-  if (error) return <p className="error">{error}</p>;
-  if (!metrics || !funnel) return <p className="muted">Loading metrics…</p>;
-
-  return (
-    <>
-      <section className="kpis">
-        <Kpi label="Total calls" value={String(metrics.total_conversations)} hint={`last ${days} ${days === 1 ? 'day' : 'days'}`} />
-        <Kpi label="Unique users" value={String(metrics.unique_users)} hint="who talked to Simran" />
-        <Kpi label="Reached duet pitch" value={`${metrics.onboarding_completion_rate}%`} hint="onboarding completion" />
-        <Kpi label="Duet conversion" value={`${metrics.duet_conversion_rate}%`} hint={`solo ${metrics.solo_conversion_rate}%`} />
-        <Kpi label="2-decline exits" value={`${metrics.two_decline_exit_rate}%`} hint={`abandoned ${metrics.abandoned_rate}%`} />
-        <Kpi label="Avg call length" value={fmtDuration(metrics.avg_duration_seconds)} />
-        <Kpi
-          label="Response time p50 / p95"
-          value={`${fmtMs(metrics.ttft_p50_ms)} / ${fmtMs(metrics.ttft_p95_ms)}`}
-          hint={metrics.ttft_samples ? `${metrics.ttft_samples} turns, user stops to Simran starts` : 'no latency samples yet'}
-        />
-        <Kpi
-          label="Answers captured"
-          value={metrics.answers_captured_pct === null ? '–' : `${metrics.answers_captured_pct}%`}
-          hint={
-            metrics.answers_asked
-              ? `${metrics.answers_captured} of ${metrics.answers_asked} questions Simran asked${metrics.answers_auto_pct ? `, ${metrics.answers_auto_pct}% inferred` : ''}`
-              : 'no profile questions asked yet'
-          }
-        />
-        <Kpi
-          label="Profile completeness"
-          value={metrics.profile_completeness_pct === null ? '–' : `${metrics.profile_completeness_pct}%`}
-          hint="core fields filled per user"
-        />
-      </section>
-
-      <section className="card">
-        <h3>Friction and drop-off funnel</h3>
-        {funnel.total === 0 ? (
-          <p className="muted">No conversations in this window yet.</p>
-        ) : (
-          <div className="funnel">
-            {funnel.stages.map((s) => (
-              <div className="funnel__row" key={s.stage}>
-                <span className="funnel__label">{s.label}</span>
-                <div className="funnel__bar">
-                  <div className="funnel__fill" style={{ width: `${Math.max(s.pct_of_total, 1.5)}%` }} />
-                </div>
-                <span className="funnel__num">
-                  {s.sessions} <em>({s.pct_of_total}%)</em>
-                </span>
-                <span className={`funnel__drop ${s.drop_off_pct >= 30 ? 'funnel__drop--high' : ''}`}>
-                  {s.stage > 1 ? `-${s.drop_off_pct}%` : ''}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <section className="card">
-        <h3>Exit reasons</h3>
-        <div className="chips">
-          {Object.entries(metrics.exit_reasons).map(([k, v]) => (
-            <span className="chip" key={k}>
-              {EXIT_LABELS[k] || k}: <strong>{v}</strong>
-            </span>
-          ))}
-          <span className="chip chip--flag">
-            Flagged turns: <strong>{metrics.flagged_turns}</strong>
-          </span>
-        </div>
-      </section>
-
-      <section className="card">
-        <h3>Daily trend</h3>
-        {funnel.daily.length === 0 ? (
-          <p className="muted">No data yet.</p>
-        ) : (
-          <div className="scroll">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Calls</th>
-                  <th>Reached pitch</th>
-                  <th>Handoffs</th>
-                  <th>Conversion</th>
-                  <th>Response p50</th>
-                  <th>Response p95</th>
-                </tr>
-              </thead>
-              <tbody>
-                {funnel.daily.map((d) => (
-                  <tr key={d.date}>
-                    <td data-label="Date">{d.date}</td>
-                    <td data-label="Calls">{d.sessions}</td>
-                    <td data-label="Reached pitch">{d.reached_pitch}</td>
-                    <td data-label="Handoffs">{d.handoffs}</td>
-                    <td data-label="Conversion">{d.conversion_pct}%</td>
-                    <td data-label="Response p50">{fmtMs(d.ttft_p50_ms)}</td>
-                    <td data-label="Response p95">{fmtMs(d.ttft_p95_ms)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-    </>
-  );
-}
-
 function Pager({ page, pageSize, total, onPage }: { page: number; pageSize: number; total: number; onPage: (p: number) => void }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   return (
@@ -200,29 +57,41 @@ function Pager({ page, pageSize, total, onPage }: { page: number; pageSize: numb
   );
 }
 
-function Sessions({ onOpen, refreshKey }: { onOpen: (id: string) => void; refreshKey: number }) {
-  const [filters, setFilters] = useState<Filters>({ exit_reason: '', role: '', q: '', date_from: '', date_to: '', flagged: false });
-  const [page, setPage] = useState(1);
+const SESSION_FILTER_KEYS = [
+  'q', 'exit_reason', 'role_norm', 'city_norm', 'final_stage', 'min_stage', 'outcome', 'call_kind', 'scope',
+  'days', 'date_from', 'date_to', 'flagged',
+] as const;
+
+function Sessions({ params, patch, onOpen, refreshKey }: { params: UrlParams; patch: (p: Record<string, string | number | boolean | null | undefined>) => void; onOpen: (id: string) => void; refreshKey: number }) {
+  const page = Math.max(1, Number(params.page) || 1);
+  const filters: Filters = Object.fromEntries(SESSION_FILTER_KEYS.map((k) => [k, k === 'flagged' ? params.flagged === '1' : params[k] || '']));
   const [data, setData] = useState<Paged<SessionRow> | null>(null);
   const [error, setError] = useState('');
+  const key = JSON.stringify([filters, page]);
 
   const load = useCallback(() => {
     setError('');
     adminApi.sessions({ ...filters, page, page_size: 20 }).then(setData).catch((e: Error) => setError(e.message));
-  }, [filters, page, refreshKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, refreshKey]);
 
   useEffect(load, [load]);
 
-  const set = (k: string, v: string | boolean) => {
-    setPage(1);
-    setFilters((f) => ({ ...f, [k]: v }));
-  };
+  const set = (k: string, v: string | boolean) => patch({ [k]: v === true ? '1' : v, page: '' });
+  const active = SESSION_FILTER_KEYS.filter((k) => (k === 'flagged' ? params.flagged === '1' : Boolean(params[k])));
+  const clear = () => patch(Object.fromEntries([...SESSION_FILTER_KEYS, 'page'].map((k) => [k, ''])));
 
   return (
     <section className="card">
       <div className="filters">
-        <input placeholder="Search name or room" value={String(filters.q)} onChange={(e) => set('q', e.target.value)} />
-        <select value={String(filters.exit_reason)} onChange={(e) => set('exit_reason', e.target.value)}>
+        <input placeholder="Search name or room" aria-label="Search" value={String(filters.q)} onChange={(e) => set('q', e.target.value)} />
+        <select aria-label="Which calls" value={String(filters.scope || '') + '|' + String(filters.call_kind || '')} onChange={(e) => { const [sc, ck] = e.target.value.split('|'); patch({ scope: sc, call_kind: ck, page: '' }); }}>
+          <option value="|">All calls</option>
+          <option value="real|">Valid calls, real users</option>
+          <option value="|ghost">Ghost calls only</option>
+          <option value="|unclosed">Unclosed calls only</option>
+        </select>
+        <select aria-label="Exit reason" value={String(filters.exit_reason)} onChange={(e) => set('exit_reason', e.target.value)}>
           <option value="">All exit reasons</option>
           {Object.entries(EXIT_LABELS).map(([k, v]) => (
             <option key={k} value={k}>
@@ -230,12 +99,38 @@ function Sessions({ onOpen, refreshKey }: { onOpen: (id: string) => void; refres
             </option>
           ))}
         </select>
-        <input placeholder="Listener or singer" value={String(filters.role)} onChange={(e) => set('role', e.target.value)} />
+        <select aria-label="Furthest phase" value={String(filters.final_stage)} onChange={(e) => set('final_stage', e.target.value)}>
+          <option value="">Any phase</option>
+          {[1, 2, 3, 4].map((n) => (
+            <option key={n} value={n}>
+              Ended in phase {n}
+            </option>
+          ))}
+        </select>
+        <select aria-label="Outcome" value={String(filters.outcome)} onChange={(e) => set('outcome', e.target.value)}>
+          <option value="">Any outcome</option>
+          <option value="handoff">Handed off</option>
+          <option value="no_handoff">No handoff</option>
+        </select>
+        <select aria-label="Musical role" value={String(filters.role_norm)} onChange={(e) => set('role_norm', e.target.value)}>
+          <option value="">Any role</option>
+          {['listener', 'singer', 'both', 'unknown'].map((r) => (
+            <option key={r} value={r}>
+              {r[0].toUpperCase() + r.slice(1)}
+            </option>
+          ))}
+        </select>
+        <input placeholder="City (e.g. Mumbai)" aria-label="City" value={String(filters.city_norm)} onChange={(e) => set('city_norm', e.target.value)} />
         <input type="date" value={String(filters.date_from)} onChange={(e) => set('date_from', e.target.value)} aria-label="From date" />
         <input type="date" value={String(filters.date_to)} onChange={(e) => set('date_to', e.target.value)} aria-label="To date" />
         <label className="check">
           <input type="checkbox" checked={Boolean(filters.flagged)} onChange={(e) => set('flagged', e.target.checked)} /> Flagged only
         </label>
+        {active.length > 0 && (
+          <button type="button" className="btn btn--small btn--ghost" onClick={clear}>
+            Clear {active.length} {active.length === 1 ? 'filter' : 'filters'}
+          </button>
+        )}
         <button type="button" className="btn btn--small" onClick={() => adminApi.exportData('csv', filters, false)}>
           <Download size={13} /> CSV
         </button>
@@ -243,8 +138,9 @@ function Sessions({ onOpen, refreshKey }: { onOpen: (id: string) => void; refres
           <Download size={13} /> JSON
         </button>
       </div>
+      {params.days && <p className="muted small">Showing calls from the last {params.days} {params.days === '1' ? 'day' : 'days'}.</p>}
       {error && <p className="error">{error}</p>}
-      {!data && !error && <p className="muted">Loading sessions…</p>}
+      {!data && !error && <div className="skeleton-wrap"><div className="skeleton" /><div className="skeleton" /></div>}
       {data && (
         <>
           <div className="scroll">
@@ -260,7 +156,7 @@ function Sessions({ onOpen, refreshKey }: { onOpen: (id: string) => void; refres
                   <th>Length</th>
                   <th>Avg response</th>
                   <th>Captured</th>
-                  <th></th>
+                  <th>Flag</th>
                 </tr>
               </thead>
               <tbody>
@@ -277,10 +173,12 @@ function Sessions({ onOpen, refreshKey }: { onOpen: (id: string) => void; refres
                     <td data-label="User">
                       {s.user_name || '–'}
                       {s.user_location ? <span className="muted"> · {s.user_location}</span> : null}
+                      {s.internal ? <span className="tag tag--internal"> internal</span> : null}
                     </td>
-                    <td data-label="Role">{s.musical_role || '–'}</td>
+                    <td data-label="Role">{s.role_norm && s.role_norm !== 'unknown' ? s.role_norm : s.musical_role ? <span className="muted" title={`Stored as: ${s.musical_role}`}>unclear</span> : '–'}</td>
                     <td data-label="Exit">
-                      <span className={`tag tag--${s.exit_reason || 'live'}`}>{s.exit_reason ? EXIT_LABELS[s.exit_reason] || s.exit_reason : 'In progress'}</span>
+                      <span className={`tag tag--${s.exit_reason || 'live'}`}>{s.exit_reason ? EXIT_LABELS[s.exit_reason] || s.exit_reason : s.call_kind === 'unclosed' ? 'Unclosed' : 'In progress'}</span>
+                      {s.call_kind === 'ghost' && <span className="tag tag--ghost">ghost</span>}
                     </td>
                     <td data-label="Phase">{s.final_stage} / 4</td>
                     <td data-label="Turns">{s.total_turns}</td>
@@ -289,13 +187,13 @@ function Sessions({ onOpen, refreshKey }: { onOpen: (id: string) => void; refres
                     <td data-label="Captured" title={s.extraction?.missed.length ? `Missed: ${s.extraction.missed.join(', ')}` : 'Everything asked was captured'}>
                       {s.extraction && s.extraction.asked.length ? `${s.extraction.captured.length}/${s.extraction.asked.length}` : '–'}
                     </td>
-                    <td>{s.has_flagged_turns ? '🚩' : ''}</td>
+                    <td data-label="Flag">{s.has_flagged_turns ? <span className="tag tag--flag">flagged</span> : ''}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-          <Pager page={data.page} pageSize={data.page_size} total={data.total} onPage={setPage} />
+          <Pager page={data.page} pageSize={data.page_size} total={data.total} onPage={(p) => patch({ page: p === 1 ? '' : p })} />
         </>
       )}
     </section>
@@ -416,13 +314,23 @@ function Users({ onOpenUser, refreshKey }: { onOpenUser: (id: string) => void; r
   );
 }
 
+type Tab = 'health' | 'funnel' | 'sessions' | 'users';
+const TABS: [Tab, string][] = [
+  ['health', 'Health'],
+  ['funnel', 'Funnel'],
+  ['sessions', 'Conversations'],
+  ['users', 'Users'],
+];
+const isTab = (v: string | undefined): v is Tab => TABS.some(([t]) => t === v);
+
 export function AdminApp() {
   const [authed, setAuthed] = useState(Boolean(adminKey.get()));
   const [gateError, setGateError] = useState('');
-  const [tab, setTab] = useState<'overview' | 'sessions' | 'users'>('overview');
-  const [days, setDays] = useState(30);
-  const [openId, setOpenId] = useState<string | null>(null);
-  const [openUserId, setOpenUserId] = useState<string | null>(null);
+  const [params, patch] = useUrlState();
+  const tab: Tab = isTab(params.tab) ? params.tab : 'health';
+  const days = [1, 7, 30, 90].includes(Number(params.win)) ? Number(params.win) : 30;
+  const openId = params.session || null;
+  const openUserId = params.user || null;
   const [refreshKey, setRefreshKey] = useState(0);
   const [dark, setDark] = useState<boolean>(() => {
     try {
@@ -460,6 +368,15 @@ export function AdminApp() {
     }
   };
 
+  // A click-through from a chart or KPI: open the Conversations list with exactly those filters.
+  const drill = (filters: Drill) => {
+    const reset = Object.fromEntries([...SESSION_FILTER_KEYS, 'page'].map((k) => [k, '']));
+    patch({ ...reset, ...filters, tab: 'sessions' });
+  };
+  const setTab = (t: Tab) => patch({ tab: t === 'health' ? '' : t, page: '' });
+  const openSession = (id: string | null) => patch({ session: id || '' });
+  const openUser = (id: string | null) => patch({ user: id || '' });
+
   return (
     <div className="admin-shell" data-theme={dark ? 'dark' : 'light'}>
       <header className="admin-top">
@@ -468,16 +385,16 @@ export function AdminApp() {
         </div>
         {authed && (
           <nav className="tabs" aria-label="Sections">
-            {(['overview', 'sessions', 'users'] as const).map((t) => (
-              <button key={t} type="button" className={`tab ${tab === t ? 'tab--on' : ''}`} onClick={() => setTab(t)}>
-                {t === 'overview' ? 'Overview' : t === 'sessions' ? 'Conversations' : 'Users'}
+            {TABS.map(([t, label]) => (
+              <button key={t} type="button" className={`tab ${tab === t ? 'tab--on' : ''}`} aria-current={tab === t ? 'page' : undefined} onClick={() => setTab(t)}>
+                {label}
               </button>
             ))}
           </nav>
         )}
         <div className="admin-actions">
-          {authed && tab === 'overview' && (
-            <select value={days} onChange={(e) => setDays(Number(e.target.value))} aria-label="Time window">
+          {authed && (tab === 'health' || tab === 'funnel') && (
+            <select value={days} onChange={(e) => patch({ win: Number(e.target.value) === 30 ? '' : e.target.value })} aria-label="Time window">
               {[1, 7, 30, 90].map((d) => (
                 <option key={d} value={d}>
                   Last {d} {d === 1 ? 'day' : 'days'}
@@ -509,17 +426,18 @@ export function AdminApp() {
       </header>
       <main className="admin-main">
         {!authed && <KeyGate onSubmit={unlock} error={gateError} />}
-        {authed && tab === 'overview' && <Overview days={days} refreshKey={refreshKey} />}
-        {authed && tab === 'sessions' && <Sessions onOpen={setOpenId} refreshKey={refreshKey} />}
-        {authed && tab === 'users' && <Users onOpenUser={setOpenUserId} refreshKey={refreshKey} />}
+        {authed && tab === 'health' && <Health days={days} refreshKey={refreshKey} onDrill={drill} />}
+        {authed && tab === 'funnel' && <Funnel days={days} refreshKey={refreshKey} onDrill={drill} />}
+        {authed && tab === 'sessions' && <Sessions params={params} patch={patch} onOpen={openSession} refreshKey={refreshKey} />}
+        {authed && tab === 'users' && <Users onOpenUser={openUser} refreshKey={refreshKey} />}
       </main>
-      {authed && openUserId && <UserDrawer userId={openUserId} onClose={() => setOpenUserId(null)} onOpenSession={setOpenId} />}
+      {authed && openUserId && <UserDrawer userId={openUserId} onClose={() => openUser(null)} onOpenSession={openSession} />}
       {authed && openId && (
         <SessionReplay
           sessionId={openId}
-          onClose={() => setOpenId(null)}
+          onClose={() => openSession(null)}
           onDeleted={() => {
-            setOpenId(null);
+            openSession(null);
             setRefreshKey((k) => k + 1);
           }}
         />

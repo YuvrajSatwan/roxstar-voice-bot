@@ -107,6 +107,10 @@ export interface SessionRow {
   musical_role?: string | null;
   has_flagged_turns?: boolean;
   extraction?: Extraction;
+  role_norm?: string;
+  city_norm?: string;
+  call_kind?: 'valid' | 'ghost' | 'unclosed' | 'live';
+  internal?: string | null;
 }
 
 export interface Paged<T> {
@@ -206,7 +210,8 @@ async function json<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const adminApi = {
   authMode: () => json<{ auth_required: boolean }>('/api/admin/auth-mode'),
-  metrics: (days: number) => json<Metrics>(`/api/admin/metrics${qs({ days })}`),
+  metrics: (days: number, scope?: 'real' | 'all') => json<Metrics>(`/api/admin/metrics${qs({ days, scope: scope === 'real' ? 'real' : '' })}`),
+  overview: (days: number) => json<OverviewData>(`/api/admin/overview${qs({ days })}`),
   funnel: (days: number) => json<FunnelData>(`/api/admin/funnel${qs({ days })}`),
   sessions: (params: Filters) => json<Paged<SessionRow>>(`/api/admin/sessions${qs(params)}`),
   session: (id: string) => json<SessionDetail>(`/api/admin/sessions/${id}`),
@@ -238,3 +243,42 @@ export const adminApi = {
     URL.revokeObjectURL(url);
   },
 };
+
+/* ---- overview (Health and Funnel views) ---- */
+export interface Conversion {
+  handoffs: number;
+  valid_calls: number;
+  pct: number | null;
+  ci_low: number | null;
+  ci_high: number | null;
+}
+
+export interface Hero extends Conversion {
+  previous: Conversion;
+  reliable: boolean;
+  comparable: boolean;
+  delta_pts: number | null;
+}
+
+export interface CallQuality {
+  total: number;
+  valid: number;
+  ghost: number;
+  unclosed: number;
+  in_progress: number;
+  internal: number;
+  real_valid: number;
+}
+
+export interface OverviewData {
+  window_days: number;
+  min_calls_to_compare: number;
+  hero: Hero;
+  call_quality: CallQuality;
+  excluded: { ghost: number; unclosed: number; in_progress: number; internal: number };
+  stages: { stage: number; label: string; calls: number; drop_off_pct: number | null }[];
+  stage_exit: { stage: number; label: string; calls: number; by_exit: Record<string, number>; not_handed_off: number }[];
+  exit_columns: string[];
+  daily: { date: string; valid_calls: number; handoffs: number; reached_pitch_no_handoff: number; left_earlier: number }[];
+  insights: { id: string; kind: string; n: number; text: string; stage?: number }[];
+}

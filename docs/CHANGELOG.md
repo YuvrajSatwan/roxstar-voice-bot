@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased] - 2026-12-04
+
+### Added: admin dashboard v2 (branch `feat/integrate-admin-dashboard-v2`)
+- **Honest numbers.** Calls are classified at read time ([`db/analytics.py`](db/analytics.py)): *valid*, *ghost* (nobody spoke or under 15 s), *unclosed* (never ended cleanly, older than 30 min) or *live*; users are *internal* when listed in `ADMIN_INTERNAL_IDENTITIES` (a leading `!` forces "real") or, as a fallback, have 5+ sessions. Conversion is handoffs / valid calls from real users, shown with n and a 95% Wilson interval; percentages and period changes are withheld below 10 valid calls (segments: 5).
+- **New read-only endpoints** (additive; every old endpoint and field is unchanged): `GET /api/admin/overview`, `/audience`, `/quality`. `GET /metrics` gains `scope=real`, `call_quality`, `handoff_conversion`. `GET /sessions` and `/export` gain `final_stage`, `min_stage`, `outcome`, `call_kind`, `scope`, `days`, `role_norm`, `city_norm`; session rows gain `role_norm`, `city_norm`, `call_kind`, `internal`. `GET /sessions/{id}` gains `summary` and `neighbors`, and its user now includes completeness. `GET /users` gains `role_norm`, `city_norm`, and its role/city breakdowns now use canonical values.
+- **Read-time normalisation** ([`db/normalize.py`](db/normalize.py)): role, singing comfort, referral, city, taste, occupation, expectation. Each value gets a status (valid, normalised, unverified, refused, off_topic, garbage, empty) and the rule that decided it. No database row is changed.
+- **Dashboard** (`web/src/admin/`): tabs Health, Funnel, Audience, Quality, Conversations, Users; hero handoff conversion with generated insights, stage x exit matrix with click-through to the exact calls, an excluded-calls band, inline-SVG daily bars (pattern plus colour), audience segments with conversion and answer quality, quality view (flags, repeated lines, length, questions, speed), and a replay with a plain-language summary, jump to next flagged turn, older/newer call, copy link and inline delete confirmation. Tab, window, filters and open drawers live in the URL. Exit and flag labels are defined once in `constants.ts`.
+- **Performance:** `list_users` and `export_users` no longer run one query per user; `metrics()` no longer loads user transcripts.
+- **Tests:** 64 -> 123 (`tests/test_admin_normalize.py` is new; the rest are in `tests/test_persistence.py`).
+- Not changed: `prompt.py`, the recorder, DataPackets, tools, the user studio CSS, the database schema.
+
 ## [Unreleased] - 2026-11-11
 
 ### Fixed (audit follow-up, 2026-11-12)

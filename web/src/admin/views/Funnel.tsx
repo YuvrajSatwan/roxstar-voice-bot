@@ -27,7 +27,6 @@ export function Funnel({ days, refreshKey, onDrill }: { days: number; refreshKey
   const base = { scope: 'real', days };
   const leak = n >= ov.min_calls_to_compare ? ov.stage_exit.reduce((a, b) => (b.not_handed_off > a.not_handed_off ? b : a)) : null;
   const cols = ov.exit_columns.filter((c) => ov.stage_exit.some((r) => (r.by_exit[c] || 0) > 0));
-  const maxCell = Math.max(1, ...ov.stage_exit.flatMap((r) => cols.map((c) => r.by_exit[c] || 0)));
   const ex = ov.excluded;
 
   return (
@@ -48,7 +47,7 @@ export function Funnel({ days, refreshKey, onDrill }: { days: number; refreshKey
                   {s.calls} <em>of {n}</em>
                 </span>
                 <span className={`funnel__drop ${s.drop_off_pct !== null && s.drop_off_pct >= 30 ? 'funnel__drop--high' : ''}`}>
-                  {s.stage === 1 ? '' : s.drop_off_pct === null ? 'few calls' : `${s.drop_off_pct >= 30 ? '▼ ' : ''}-${s.drop_off_pct}%`}
+                  {s.stage === 1 ? '' : s.drop_off_pct === null ? 'few calls' : s.drop_off_pct === 0 ? '0%' : `${s.drop_off_pct >= 30 ? '▼ ' : ''}-${s.drop_off_pct}%`}
                 </span>
               </div>
             ))}
@@ -84,7 +83,7 @@ export function Funnel({ days, refreshKey, onDrill }: { days: number; refreshKey
                     {cols.map((c) => {
                       const v = r.by_exit[c] || 0;
                       return (
-                        <td key={c} data-label={EXIT_LABELS[c] || c} style={{ ['--fill' as string]: `${Math.round((100 * v) / maxCell)}%` }} className={v ? 'cell cell--has' : 'cell'}>
+                        <td key={c} data-label={EXIT_LABELS[c] || c} className={v ? 'cell cell--has' : 'cell'}>
                           {v ? (
                             <button type="button" className="cell__btn" onClick={() => onDrill({ ...base, final_stage: r.stage, exit_reason: c })} aria-label={`${v} calls, ${r.label}, ${EXIT_LABELS[c] || c}. Open them.`}>
                               {v}

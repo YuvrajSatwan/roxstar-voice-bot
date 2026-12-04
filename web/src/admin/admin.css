@@ -238,7 +238,9 @@
 
 .admin-shell .matrix th, .admin-shell .matrix td { white-space: normal; }
 .admin-shell .matrix tbody th { text-align: left; font-size: 13px; text-transform: none; letter-spacing: 0; color: var(--a-ink); }
-.admin-shell .matrix .cell { text-align: center; position: relative; background: linear-gradient(var(--a-soft), var(--a-soft)) no-repeat left / var(--fill, 0%) 100%; }
+.admin-shell .matrix td, .admin-shell .matrix tbody th { vertical-align: middle; }
+.admin-shell .matrix .cell { text-align: center; }
+.admin-shell .matrix .cell--has { background: var(--a-soft); }
 .admin-shell .cell__btn { border: 0; background: none; color: var(--a-ink); font: inherit; font-weight: 800; cursor: pointer; padding: 4px 12px; border-radius: 6px; text-decoration: underline; text-decoration-color: var(--a-line); }
 .admin-shell .cell__btn:hover { background: var(--a-hover); }
 .admin-shell .tag--leak { margin-left: 8px; background: rgba(192, 57, 43, 0.14); color: var(--a-bad); }
@@ -255,7 +257,6 @@
 @media (max-width: 760px) {
   .admin-shell .hero__value { font-size: 36px; }
   .admin-shell .insight { font-size: 13.5px; }
-  .admin-shell .matrix .cell { background: none; }
   .admin-shell .matrix tbody th { display: block; width: 100%; padding: 8px 0; text-align: left; }
   .admin-shell .matrix tbody td:has(.muted) { display: none; }
 }
@@ -289,3 +290,14 @@
 .admin-shell .head-actions { display: flex; gap: 6px; align-items: flex-start; flex: 0 0 auto; }
 .admin-shell .btn--plain { border-color: transparent; color: var(--a-ink2); }
 .admin-shell .icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
+/* ---- v2: keep every screen inside the viewport ---- */
+.admin-shell .admin-main { grid-template-columns: minmax(0, 1fr); }
+.admin-shell .admin-main > * { min-width: 0; }
+.admin-shell .tabs { overflow-x: auto; scrollbar-width: none; max-width: 100%; }
+.admin-shell .tabs::-webkit-scrollbar { display: none; }
+@media (max-width: 760px) {
+  .admin-shell .tab { flex: 0 0 auto; padding: 10px 14px; }
+  .admin-shell .admin-actions { flex-wrap: nowrap; }
+  .admin-shell .admin-actions select { min-width: 0; }
+}

@@ -97,7 +97,8 @@ def _int(query: dict[str, list[str]], key: str, default: int) -> int:
 
 
 def _filters(source: dict[str, Any]) -> dict[str, Any]:
-    keys = ("exit_reason", "role", "q", "date_from", "date_to")
+    keys = ("exit_reason", "role", "q", "date_from", "date_to", "final_stage", "min_stage", "outcome", "scope",
+            "call_kind", "role_norm", "city_norm", "days")
     out = {k: (source.get(k) or None) for k in keys}
     out["flagged"] = str(source.get("flagged", "")).lower() in ("1", "true", "yes")
     return out

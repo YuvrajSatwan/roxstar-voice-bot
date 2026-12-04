@@ -17,10 +17,11 @@ from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, NamedTuple
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import conversation_rules as rules
+from . import normalize as norm
 from .models import EXIT_REASONS, ConversationSession, Message, User, iso
 
 FLAG_REASONS = ("latency_spike", "hallucination", "persona_break", "missed_turn", "too_long", "interrupted",
@@ -238,6 +239,51 @@ def _like(value: str) -> str:
     return f"%{escaped}%"
 
 
+def _to_int(value: Any) -> int | None:
+    try:
+        return int(value) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def canonical_role(raw: Any) -> str:
+    """listener / singer / both, or "unknown" when nothing usable was stored."""
+    r = norm.normalize_role(raw)
+    return r.value if r.usable and r.value else "unknown"
+
+
+def canonical_city(raw: Any) -> str:
+    """Canonical city name (listed or plausible-but-unlisted), or "unknown" for garbage, states and refusals."""
+    r = norm.normalize_city(raw)
+    return r.value if r.status in (norm.VALID, norm.NORMALISED, norm.UNVERIFIED) and r.value else "unknown"
+
+
+async def _resolve_filters(s: AsyncSession, f: dict[str, Any]) -> dict[str, Any]:
+    """Turn the filters that need Python (normalised role/city, call class, real-user scope) into id sets.
+
+    The id sets are plain lists of ids, which is fine at lab volume; move them into SQL if sessions reach the
+    tens of thousands.
+    """
+    f = dict(f)
+    if f.get("role_norm") or f.get("city_norm"):
+        want_role = str(f.get("role_norm") or "").lower()
+        want_city = str(f.get("city_norm") or "").lower()
+        ids = set()
+        for uid, role, loc in (await s.execute(select(User.id, User.musical_role, User.location))).all():
+            if want_role and canonical_role(role) != want_role:
+                continue
+            if want_city and canonical_city(loc).lower() != want_city:
+                continue
+            ids.add(uid)
+        f["_user_ids"] = ids
+    if f.get("scope") == "real" or f.get("call_kind"):
+        now = datetime.now(timezone.utc)
+        facts = await _call_facts(s, datetime(1970, 1, 1, tzinfo=timezone.utc), None, now)
+        f["_session_ids"] = {x.id for x in facts if (f.get("scope") != "real" or x.is_real_valid)
+                             and (not f.get("call_kind") or x.kind == f["call_kind"])}
+    return f
+
+
 def _apply_session_filters(stmt, f: dict[str, Any]):
     if f.get("exit_reason"):
         stmt = stmt.where(ConversationSession.exit_reason == f["exit_reason"])
@@ -246,6 +292,23 @@ def _apply_session_filters(stmt, f: dict[str, Any]):
         stmt = stmt.where(ConversationSession.started_at >= start)
     if end:
         stmt = stmt.where(ConversationSession.started_at < end)
+    days = _to_int(f.get("days"))
+    if days:
+        stmt = stmt.where(ConversationSession.started_at >= datetime.now(timezone.utc) - timedelta(days=days))
+    stage, min_stage = _to_int(f.get("final_stage")), _to_int(f.get("min_stage"))
+    if stage:
+        stmt = stmt.where(ConversationSession.final_stage == stage)
+    if min_stage:
+        stmt = stmt.where(ConversationSession.final_stage >= min_stage)
+    if f.get("outcome") == "handoff":
+        stmt = stmt.where(ConversationSession.exit_reason.in_(HANDOFF_REASONS))
+    elif f.get("outcome") == "no_handoff":
+        stmt = stmt.where(or_(ConversationSession.exit_reason.is_(None),
+                              ConversationSession.exit_reason.not_in(HANDOFF_REASONS)))
+    if f.get("_user_ids") is not None:
+        stmt = stmt.where(ConversationSession.user_id.in_(f["_user_ids"]) if f["_user_ids"] else false())
+    if f.get("_session_ids") is not None:
+        stmt = stmt.where(ConversationSession.id.in_(f["_session_ids"]) if f["_session_ids"] else false())
     if f.get("role"):
         stmt = stmt.where(User.musical_role.ilike(_like(f["role"]), escape="\\"))
     if f.get("q"):
@@ -500,6 +563,7 @@ async def overview(s: AsyncSession, days: int = 30) -> dict[str, Any]:
 # ------------------------------------------------------------- sessions
 async def list_sessions(s: AsyncSession, *, page: int = 1, page_size: int = 25, **filters: Any) -> dict[str, Any]:
     page, page_size = max(1, page), min(max(1, page_size), 200)
+    filters = await _resolve_filters(s, filters)
     base = select(ConversationSession, User).outerjoin(User, ConversationSession.user_id == User.id)
     base = _apply_session_filters(base, filters)
     count_stmt = _apply_session_filters(
@@ -521,13 +585,26 @@ async def list_sessions(s: AsyncSession, *, page: int = 1, page_size: int = 25, 
                 select(Message.session_id, Message.speaker, Message.transcript, Message.profile_fields_captured)
                 .where(Message.session_id.in_(ids)).order_by(Message.session_id, Message.turn_index))).all():
             turns_by_session.setdefault(sid, []).append((speaker, text, fields))
+    now = datetime.now(timezone.utc)
+    user_ids = {u.id for _, u in rows if u}
+    per_user = dict((await s.execute(
+        select(ConversationSession.user_id, func.count(ConversationSession.id))
+        .where(ConversationSession.user_id.in_(user_ids)).group_by(ConversationSession.user_id))).all()) if user_ids else {}
+    listed, forced_real = internal_identities()
     items = []
     for sess, user in rows:
         d = sess.to_dict()
-        d["extraction"] = extraction(turns_by_session.get(sess.id, []))
+        turns = turns_by_session.get(sess.id, [])
+        d["extraction"] = extraction(turns)
         d.update(user_name=user.display_name if user else None,
                  user_location=user.location if user else None,
                  musical_role=user.musical_role if user else None,
+                 role_norm=canonical_role(user.musical_role) if user else "unknown",
+                 city_norm=canonical_city(user.location) if user else "unknown",
+                 call_kind=classify_call(sess.exit_reason, sess.duration_seconds,
+                                         sum(1 for sp, _, _ in turns if sp == "User"), sess.started_at, now),
+                 internal=classify_internal(user.id, user.identity, per_user.get(user.id, 0), listed, forced_real)
+                 if user else None,
                  has_flagged_turns=sess.id in flagged_ids)
         items.append(d)
     return {"page": page, "page_size": page_size, "total": total, "items": items}
@@ -648,6 +725,7 @@ _EXPORT_COLUMNS = ["session_id", "room_name", "started_at", "exit_reason", "fina
 
 
 async def export_rows(s: AsyncSession, *, limit: int = 20000, **filters: Any) -> list[dict[str, Any]]:
+    filters = await _resolve_filters(s, filters)
     stmt = (select(Message, ConversationSession, User)
             .join(ConversationSession, Message.session_id == ConversationSession.id)
             .outerjoin(User, ConversationSession.user_id == User.id))

@@ -48,24 +48,10 @@ def _tidy(raw: Any) -> str:
     return re.sub(r"\s+", " ", str(raw or "")).strip(" .,!?;:।\"'")
 
 
-_MASK = re.compile(r"\*{3,}|x{4,}$", re.IGNORECASE)
-_GREETING = {"hi", "hii", "hello", "hallo", "hey", "hlo", "namaste", "namaskar", "hola", "test", "testing", "abc",
-             "नमस्ते", "हेलो", "हैलो"}
-# A question put back to Simran instead of an answer.
-_COUNTER_Q = re.compile(
-    r"\?|^\s*(?:aap|tum|आप|तुम)\s+(?:kis|kaun|kya|kahan|kaise|कौन|क्या|कहाँ)|^\s*(?:kya|kaun|kyun|kyu|क्या|कौन)\b"
-    r"|\baap\s+(?:kis|kaun|ho)\b|\bkaun\s+ho\b",
-    re.IGNORECASE)
-
-
-def _is_mash(text: str) -> bool:
-    """Keyboard mash: a long Latin token with almost no vowels, a long consonant run or a repeated character."""
-    for tok in re.findall(r"[A-Za-z]{5,}", text):
-        low = tok.lower()
-        vowels = sum(c in "aeiou" for c in low)
-        if vowels / len(low) < 0.2 or re.search(r"[^aeiou]{5,}", low) or re.search(r"(.)\1{3,}", low):
-            return True
-    return False
+_MASK = rules.MASK
+_GREETING = rules.GREETINGS
+_COUNTER_Q = rules.COUNTER_Q
+_is_mash = rules.is_mash
 
 
 def _precheck(raw: Any) -> Norm | None:
@@ -185,12 +171,7 @@ _CITY_ALIASES = {
     "kochi": "Kochi", "cochin": "Kochi", "guwahati": "Guwahati", "bhubaneswar": "Bhubaneswar",
     "meerut": "Meerut", "agra": "Agra", "prayagraj": "Prayagraj", "allahabad": "Prayagraj", "kathmandu": "Kathmandu",
 }
-_REGIONS = {
-    "bihar", "rajasthan", "punjab", "haryana", "gujarat", "maharashtra", "karnataka", "kerala", "tamil nadu",
-    "uttar pradesh", "up", "mp", "madhya pradesh", "west bengal", "odisha", "assam", "jharkhand", "uttarakhand",
-    "himachal", "telangana", "andhra pradesh", "goa", "india", "pakistan", "nepal", "bangladesh", "usa", "uk",
-    "dubai", "uae", "canada", "australia", "भारत", "नेपाल", "पाकिस्तान", "बिहार", "राजस्थान", "पंजाब",
-}
+_REGIONS = rules.NON_CITY_PLACES
 _CITY_FRAME = re.compile(
     r"\b(?:main|mai|mein|me|se|from|in|live|rehta|rehti|rahta|rahti|hoon|hun|hu|hai|city|shehar|ka|ki)\b|मैं|मै|से|में|रहता|रहती|हूँ|हूं",
     re.IGNORECASE)

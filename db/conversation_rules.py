@@ -81,10 +81,12 @@ def detect_question_topic(simran_text: str) -> str | None:
 _FILLER = {
     "name": {"mera", "meri", "naam", "name", "is", "hai", "main", "mai", "hoon", "hun", "my", "i", "am", "ji", "toh",
              "to", "haan", "han", "ha", "yes", "yeah", "boliye", "bolo", "hello", "hi", "hey", "ok", "okay", "sure",
-             "achha", "accha", "so", "well", "um", "umm", "hmm"},
+             "achha", "accha", "so", "well", "um", "umm", "hmm", "मेरा", "मेरी", "नाम", "है", "मैं", "मै", "हूँ", "हूं",
+             "जी", "हाँ", "हां"},
     "location": {"mai", "main", "me", "mein", "se", "hu", "hun", "hoon", "rehta", "rehti", "rahta", "rahti", "from",
                  "i", "am", "in", "live", "ka", "ki", "toh", "to", "abhi", "filhal", "fillhal", "hai", "reh", "raha",
-                 "rahi", "rha", "rhi", "city", "shehar", "hi", "bhi", "ji", "haan", "han", "ha", "yes", "hee"},
+                 "rahi", "rha", "rhi", "city", "shehar", "hi", "bhi", "ji", "haan", "han", "ha", "yes", "hee",
+                 "मैं", "मै", "से", "में", "मे", "हूँ", "हूं", "है", "रहता", "रहती", "रहते", "जी", "हाँ", "हां"},
 }
 _NO_ANSWER = {"", "o", "ok", "okay", "hmm", "hm", "mhm", "haan", "han", "ha", "nahi", "nhi", "no", "nope", "pata nahi",
               "pta nhi", "kuch nahi", "chhodo", "chhodo yaar", "rehne do", "yes", "yeah", "acha", "achha", "oh", "ohh",
@@ -121,24 +123,64 @@ def _tidy(text: str) -> str:
     return text.strip(" .,!?;:।\"'")
 
 
+# ------------------------------------------------------------------ noise that is never an answer
+# Shared with db/normalize.py so what we refuse to store and what the dashboard calls unusable cannot drift apart.
+MASK = re.compile(r"\*{3,}|x{4,}$", re.IGNORECASE)
+GREETINGS = {"hi", "hii", "hello", "hallo", "hey", "hlo", "namaste", "namaskar", "hola", "test", "testing", "abc",
+             "नमस्ते", "हेलो", "हैलो"}
+# A question put back to Simran ("Aap kis ho", "kya aap...") instead of an answer. A trailing "?" alone is just
+# transcription punctuation and is stripped before this runs.
+COUNTER_Q = re.compile(
+    r"\?|^\s*(?:aap|tum|आप|तुम)\s+(?:kis|kaun|kya|kahan|kaise|कौन|क्या|कहाँ)|^\s*(?:kya|kaun|kyun|kyu|क्या|कौन)\b"
+    r"|\baap\s+(?:kis|kaun|ho)\b|\bkaun\s+ho\b",
+    re.IGNORECASE)
+# States, regions and countries are not a city, so they must not be stored as one.
+NON_CITY_PLACES = {
+    "bihar", "rajasthan", "punjab", "haryana", "gujarat", "maharashtra", "karnataka", "kerala", "tamil nadu",
+    "uttar pradesh", "up", "mp", "madhya pradesh", "west bengal", "odisha", "assam", "jharkhand", "uttarakhand",
+    "himachal", "telangana", "andhra pradesh", "goa", "india", "pakistan", "nepal", "bangladesh", "usa", "uk",
+    "dubai", "uae", "canada", "australia", "भारत", "नेपाल", "पाकिस्तान", "बिहार", "राजस्थान", "पंजाब",
+}
+
+
+def is_mash(text: str) -> bool:
+    """Keyboard mash: a long Latin token with almost no vowels, a long consonant run or a repeated character."""
+    for tok in re.findall(r"[A-Za-z]{5,}", text):
+        low = tok.lower()
+        vowels = sum(c in "aeiou" for c in low)
+        if vowels / len(low) < 0.2 or re.search(r"[^aeiou]{5,}", low) or re.search(r"(.)\1{3,}", low):
+            return True
+    return False
+
+
+def is_noise(text: str) -> bool:
+    """True for masked text, a counter-question, a bare greeting or keyboard mash (checked on the tidied text)."""
+    t = _tidy(text or "")
+    return bool(MASK.search(t) or COUNTER_Q.search(t) or t.lower() in GREETINGS or is_mash(t))
+
+
+
 def clean_answer(field: str, text: str) -> str | None:
     """Short, storable value for a profile field from the user's reply, or None if it is not an answer."""
     text = _tidy(text)
-    if is_not_an_answer(text):
+    if is_not_an_answer(text) or is_noise(text):
         return None
     if field in _FILLER:
         if field == "location":
             text = _CONTRAST.split(text, maxsplit=1)[0].strip()  # "Noida mein hoon par Patna se" -> current city
         words = [w for w in re.split(r"\s+", text) if w.lower().strip(".,!?") not in _FILLER[field]]
-        if not words or len(words) > 4:
+        if not words or len(words) > (3 if field == "name" else 4) or any(re.search(r"\d", w) for w in words):
             return None
-        return " ".join(words).title()
+        value = " ".join(words)
+        if field == "location" and value.lower() in NON_CITY_PLACES:
+            return None  # a state or country is not a city
+        return value.title()
     if field == "musical_role":
         low = text.lower()
-        if any(k in low for k in ("dono", "both", "donon")):
+        if any(k in low for k in ("dono", "both", "donon", "दोनों", "दोनो")):
             return "both"
-        sings = bool(re.search(r"gaata|gaati|\bsing|gunguna|gana gata", low)) and not re.search(r"gaat[ai]\s+nahi", low)
-        listens = bool(re.search(r"sirf sun|sunta|sunti|listen|sunne", low))
+        sings = bool(re.search(r"gaata|gaati|\bsing|gunguna|gana gata|गाता|गाती|गुनगुना|गाना गा", low)) and not re.search(r"gaat[ai]\s+nahi|गात[ाी]\s+नहीं", low)
+        listens = bool(re.search(r"sirf sun|sunta|sunti|listen|sunne|सुनता|सुनती|सुनते|सिर्फ़? सुन", low))
         not_listen = bool(re.search(r"sun(?:ta|ti|ne)?\s+(?:hi\s+)?nahi|not\s+(?:just\s+)?listen", low))
         if sings and (not_listen or not listens):
             return "singer"
@@ -146,7 +188,7 @@ def clean_answer(field: str, text: str) -> str | None:
             return "both"
         if listens:
             return "listener"
-        return text[:60]
+        return None  # not clearly listener, singer or both: leave it blank rather than store a sentence
     return text[:120]
 
 

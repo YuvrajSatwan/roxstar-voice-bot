@@ -1081,3 +1081,56 @@ def test_audience_puts_unrecognised_cities_in_one_bucket_and_replay_user_has_com
         assert isinstance(detail["user"]["completeness"], int) and detail["user"]["session_count"] == 1
     finally:
         runner.close()
+
+
+# ------------------------------------------------------------- write-time capture: garbage is not stored
+def test_capture_rejects_noise_but_keeps_real_answers() -> None:
+    from sts_lab.db import conversation_rules as r
+    not_stored = [
+        ("location", "Aap Kis Ho"), ("location", "Hallo"), ("location", "Hsgasmd"), ("location", "मैं नेपाल से"),
+        ("location", "Bihar"), ("location", "main Pakistan se"), ("location", "aap kahan se ho?"),
+        ("name", "Hello"), ("name", "aap kaun ho"), ("name", "mera naam asdfghjkl hai"), ("name", "user 4455"),
+        ("musical_role", "free time mein main kuch karta hoon, aap bhi mere saath kuch kijiye"),
+        ("musical_role", "asdfghjkl"), ("expectations", "******"), ("hobbies", "aap kya karte ho?"),
+        ("occupation", "Hsgasmd"),
+    ]
+    for field, text in not_stored:
+        assert r.clean_answer(field, text) is None, (field, text)
+    # real answers are still captured, in either script
+    assert r.clean_answer("musical_role", "mhm. दोनों") == "both"
+    assert r.clean_answer("musical_role", "main gaata hoon") == "singer"
+    assert r.clean_answer("location", "main Pune se") == "Pune"
+    assert r.clean_answer("location", "Sitamarhi") == "Sitamarhi"            # small towns are not rejected
+    assert r.clean_answer("name", "मेरा नाम अमन है") == "अमन"
+    assert r.clean_answer("name", "mera naam Aman Verma hai") == "Aman Verma"
+    assert r.clean_answer("expectations", "duet record karna hai") == "duet record karna hai"
+    assert r.clean_answer("location", "Pune?") == "Pune"                      # a trailing "?" is transcription punctuation
+
+
+def test_dashboard_and_capture_agree_on_what_is_noise() -> None:
+    from sts_lab.db import conversation_rules as r, normalize as n
+    for text in ["Aap Kis Ho", "Hallo", "Hsgasmd", "******", "aap kaun ho"]:
+        assert r.is_noise(text) and not n.normalize_city(text).usable
+    assert n._REGIONS is r.NON_CITY_PLACES            # one list of states and countries, defined once
+    assert not r.is_noise("Pune") and n.normalize_city("Pune").usable
+
+
+def test_unclear_role_is_not_stored_by_the_recorder(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+
+    async def go() -> dict:
+        rec = SessionRecorder(room_name="sts-simran-abcd", identity="Roleless", model="m", voice="Leda", database_url=url)
+        rec.start()
+        rec.record_assistant_turn("Aap sunte ho ya gunguna lete ho?")
+        rec.record_user_turn("free time mein main kuch karta hoon, aap bhi mere saath kuch kijiye")
+        await asyncio.sleep(4.5)       # past the 4 s window the recorder waits for a save_profile call
+        rec._t0 -= 60
+        assert await rec.close()
+        db = await acquire_database(url)
+        try:
+            async with db.session() as s:
+                return (await s.execute(select(User))).scalars().one().to_dict()
+        finally:
+            await release_database(db)
+
+    assert asyncio.run(go())["musical_role"] in (None, "")

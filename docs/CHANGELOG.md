@@ -17,6 +17,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Tests:** 64 -> 123 (`tests/test_admin_normalize.py` is new; the rest are in `tests/test_persistence.py`).
 - Not changed: `prompt.py`, the recorder, DataPackets, tools, the user studio CSS, the database schema.
 
+### Fixed: garbage is no longer stored by auto-capture (2026-12-04)
+- [`db/conversation_rules.py`](db/conversation_rules.py) `clean_answer`: an unclear musical role is left blank instead of storing the user's sentence; questions put back to Simran ("Aap Kis Ho"), bare greetings ("Hallo"), keyboard mash, masked text, states or countries in a city field ("Bihar", "नेपाल"), and digits in a name or city are no longer stored. Names are capped at 3 words. Devanagari fillers ("मैं ... से", "मेरा नाम ... है") and Devanagari role words ("दोनों", "गाता", "सुनता") are now understood, so "mhm. दोनों" becomes `both`.
+- The dashboard cleaner ([`db/normalize.py`](db/normalize.py)) now reuses these rules, so what is refused at capture and what the dashboard calls unusable are one definition.
+- Only the auto-capture path changed. Values the model saves itself with `save_profile`, the recorder, `prompt.py` and the schema are untouched, and rows already stored are not edited (they are still cleaned at read time on the dashboard).
+- 126 tests pass (3 new).
+
 ## [Unreleased] - 2026-11-11
 
 ### Fixed (audit follow-up, 2026-11-12)

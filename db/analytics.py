@@ -632,6 +632,90 @@ async def audience(s: AsyncSession, days: int = 30) -> dict[str, Any]:
     }
 
 
+# -------------------------------------------------------------- quality
+MIN_LATENCY_SAMPLES = 30    # below this many measured responses, p50/p95 are withheld
+WORD_LIMIT = 26             # persona limit: 12-22 words is the sweet spot, up to 26 for a handoff or story
+
+
+def _words(text: str) -> int:
+    return len((text or "").split())
+
+
+def _phrase_key(text: str) -> str:
+    return re.sub(r"[\s.,!?;:।\"'-]+", " ", (text or "").lower()).strip()
+
+
+async def quality(s: AsyncSession, days: int = 30) -> dict[str, Any]:
+    """How Simran is behaving on real, valid calls: flags, repeated lines, length, questions, speed.
+
+    Everything is computed from stored turns. ``ttft_ms`` is mostly empty in practice, so speed is also shown
+    through tokens per second and speech seconds, and response percentiles appear only with enough samples.
+    """
+    days = max(1, days)
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=days)
+    facts = [f for f in await _call_facts(s, since, None, now) if f.is_real_valid]
+    keep = {f.id: f for f in facts}
+    rows = [r for r in (await s.execute(
+        select(Message.session_id, Message.id, Message.turn_index, Message.speaker, Message.transcript,
+               Message.ttft_ms, Message.tokens_per_second, Message.audio_duration_seconds, Message.flagged_issue,
+               Message.admin_tag)
+        .join(ConversationSession, Message.session_id == ConversationSession.id)
+        .where(ConversationSession.started_at >= since).order_by(Message.session_id, Message.turn_index))).all()
+        if r.session_id in keep]
+    simran = [r for r in rows if r.speaker == "Simran"]
+
+    flags = Counter(r.admin_tag or "other" for r in rows if r.flagged_issue)
+    flagged_sessions = {r.session_id for r in rows if r.flagged_issue}
+    phrases: dict[str, dict[str, Any]] = {}
+    for r in simran:
+        key = _phrase_key(r.transcript)
+        if len(key.split()) < 3:
+            continue
+        b = phrases.setdefault(key, {"text": (r.transcript or "").strip(), "turns": 0, "sessions": []})
+        b["turns"] += 1
+        if r.session_id not in b["sessions"]:
+            b["sessions"].append(r.session_id)
+    repeated = sorted((b for b in phrases.values() if b["turns"] >= 2), key=lambda b: -b["turns"])[:10]
+    interview = Counter(_phrase_key(r.transcript) for r in simran if rules.INTERVIEW_PHRASE.search(r.transcript or ""))
+
+    counts = [_words(r.transcript) for r in simran]
+    over = sum(1 for c in counts if c > WORD_LIMIT)
+    q_counts = [(r.transcript or "").count("?") for r in simran]
+    ttfts = [r.ttft_ms for r in simran if r.ttft_ms is not None]
+    tps = [r.tokens_per_second for r in simran if r.tokens_per_second]
+    speech = [r.audio_duration_seconds for r in simran if r.audio_duration_seconds]
+    turns_per_call = Counter(r.session_id for r in rows)
+    user_turns = [f.user_turns for f in facts]
+    durations = [f.duration_seconds for f in facts if f.duration_seconds is not None]
+
+    def pct_of(n: int) -> float | None:
+        return _pct(n, len(simran)) if simran else None
+
+    return {
+        "window_days": days, "calls": len(facts), "simran_turns": len(simran), "word_limit": WORD_LIMIT,
+        "flags": {"total": sum(flags.values()), "sessions": len(flagged_sessions),
+                  "by_reason": [{"reason": k, "count": v} for k, v in flags.most_common()]},
+        "repeated_lines": [{"text": b["text"][:240], "turns": b["turns"], "calls": len(b["sessions"]),
+                            "session_ids": b["sessions"][:3]} for b in repeated],
+        "interview_phrases": [{"text": k[:200], "count": v} for k, v in interview.most_common(5)],
+        "length": {"words_p50": percentile(counts, 50), "words_p95": percentile(counts, 95),
+                   "over_limit_turns": over, "over_limit_pct": pct_of(over)},
+        "questions": {"turns_with_question": sum(1 for c in q_counts if c >= 1),
+                      "turns_with_question_pct": pct_of(sum(1 for c in q_counts if c >= 1)),
+                      "turns_with_2plus": sum(1 for c in q_counts if c >= 2),
+                      "turns_with_2plus_pct": pct_of(sum(1 for c in q_counts if c >= 2))},
+        "speed": {"response_samples": len(ttfts), "response_min_samples": MIN_LATENCY_SAMPLES,
+                  "response_p50_ms": percentile(ttfts, 50) if len(ttfts) >= MIN_LATENCY_SAMPLES else None,
+                  "response_p95_ms": percentile(ttfts, 95) if len(ttfts) >= MIN_LATENCY_SAMPLES else None,
+                  "tokens_per_second_p50": percentile(tps, 50), "tokens_per_second_samples": len(tps),
+                  "speech_seconds_p50": percentile(speech, 50), "speech_seconds_p95": percentile(speech, 95)},
+        "calls_shape": {"turns_p50": percentile([float(v) for v in turns_per_call.values()], 50),
+                        "user_turns_p50": percentile([float(v) for v in user_turns], 50),
+                        "duration_p50_s": percentile(durations, 50), "duration_p95_s": percentile(durations, 95)},
+    }
+
+
 # ------------------------------------------------------------- sessions
 async def list_sessions(s: AsyncSession, *, page: int = 1, page_size: int = 25, **filters: Any) -> dict[str, Any]:
     page, page_size = max(1, page), min(max(1, page_size), 200)

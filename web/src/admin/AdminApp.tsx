@@ -16,6 +16,7 @@ import { UserDrawer } from './UserDrawer';
 import { useUrlState, type UrlParams } from './useUrlState';
 import { Audience } from './views/Audience';
 import { Funnel } from './views/Funnel';
+import { Quality } from './views/Quality';
 import { Health } from './views/Health';
 import type { Drill } from './views/parts';
 import './admin.css';
@@ -320,11 +321,12 @@ function Users({ onOpenUser, refreshKey }: { onOpenUser: (id: string) => void; r
   );
 }
 
-type Tab = 'health' | 'funnel' | 'audience' | 'sessions' | 'users';
+type Tab = 'health' | 'funnel' | 'audience' | 'quality' | 'sessions' | 'users';
 const TABS: [Tab, string][] = [
   ['health', 'Health'],
   ['funnel', 'Funnel'],
   ['audience', 'Audience'],
+  ['quality', 'Quality'],
   ['sessions', 'Conversations'],
   ['users', 'Users'],
 ];
@@ -400,7 +402,7 @@ export function AdminApp() {
           </nav>
         )}
         <div className="admin-actions">
-          {authed && (tab === 'health' || tab === 'funnel' || tab === 'audience') && (
+          {authed && (tab === 'health' || tab === 'funnel' || tab === 'audience' || tab === 'quality') && (
             <select value={days} onChange={(e) => patch({ win: Number(e.target.value) === 30 ? '' : e.target.value })} aria-label="Time window">
               {[1, 7, 30, 90].map((d) => (
                 <option key={d} value={d}>
@@ -436,6 +438,7 @@ export function AdminApp() {
         {authed && tab === 'health' && <Health days={days} refreshKey={refreshKey} onDrill={drill} />}
         {authed && tab === 'funnel' && <Funnel days={days} refreshKey={refreshKey} onDrill={drill} />}
         {authed && tab === 'audience' && <Audience days={days} refreshKey={refreshKey} onDrill={drill} />}
+        {authed && tab === 'quality' && <Quality days={days} refreshKey={refreshKey} onOpenSession={openSession} />}
         {authed && tab === 'sessions' && <Sessions params={params} patch={patch} onOpen={openSession} refreshKey={refreshKey} />}
         {authed && tab === 'users' && <Users onOpenUser={openUser} refreshKey={refreshKey} />}
       </main>

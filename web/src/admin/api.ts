@@ -212,6 +212,7 @@ export const adminApi = {
   authMode: () => json<{ auth_required: boolean }>('/api/admin/auth-mode'),
   metrics: (days: number, scope?: 'real' | 'all') => json<Metrics>(`/api/admin/metrics${qs({ days, scope: scope === 'real' ? 'real' : '' })}`),
   audience: (days: number) => json<AudienceData>(`/api/admin/audience${qs({ days })}`),
+  quality: (days: number) => json<QualityData>(`/api/admin/quality${qs({ days })}`),
   overview: (days: number) => json<OverviewData>(`/api/admin/overview${qs({ days })}`),
   funnel: (days: number) => json<FunnelData>(`/api/admin/funnel${qs({ days })}`),
   sessions: (params: Filters) => json<Paged<SessionRow>>(`/api/admin/sessions${qs(params)}`),
@@ -304,4 +305,28 @@ export interface AudienceData {
   segments: Record<'role' | 'city' | 'referral' | 'taste' | 'occupation' | 'expectation' | 'comfort', SegmentRow[]>;
   field_quality: Record<string, Record<string, number>>;
   completeness: { filled_pct: number | null; valid_pct: number | null };
+}
+
+/* ---- quality ---- */
+export interface QualityData {
+  window_days: number;
+  calls: number;
+  simran_turns: number;
+  word_limit: number;
+  flags: { total: number; sessions: number; by_reason: { reason: string; count: number }[] };
+  repeated_lines: { text: string; turns: number; calls: number; session_ids: string[] }[];
+  interview_phrases: { text: string; count: number }[];
+  length: { words_p50: number | null; words_p95: number | null; over_limit_turns: number; over_limit_pct: number | null };
+  questions: { turns_with_question: number; turns_with_question_pct: number | null; turns_with_2plus: number; turns_with_2plus_pct: number | null };
+  speed: {
+    response_samples: number;
+    response_min_samples: number;
+    response_p50_ms: number | null;
+    response_p95_ms: number | null;
+    tokens_per_second_p50: number | null;
+    tokens_per_second_samples: number;
+    speech_seconds_p50: number | null;
+    speech_seconds_p95: number | null;
+  };
+  calls_shape: { turns_p50: number | null; user_turns_p50: number | null; duration_p50_s: number | null; duration_p95_s: number | null };
 }

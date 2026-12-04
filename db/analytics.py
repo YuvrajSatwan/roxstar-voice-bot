@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import csv
 import io
+import math
+import os
+import re
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -82,6 +85,143 @@ def _pct(n: int, total: int) -> float:
     return round(100.0 * n / total, 1) if total else 0.0
 
 
+# ------------------------------------------------- call quality and who counts
+GHOST_MAX_SECONDS = 15.0                    # a call this short, or with no user turn, is a ghost
+STALE_AFTER = timedelta(minutes=30)         # an unclosed call older than this never finished cleanly
+INTERNAL_MIN_SESSIONS = 5                   # fallback rule: this many calls from one user means tester or dev
+
+
+def wilson_interval(k: int, n: int, z: float = 1.96) -> tuple[float, float] | None:
+    """95% Wilson score interval for k successes in n trials, as percentages. None when n is 0."""
+    if n <= 0:
+        return None
+    p = k / n
+    denom = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / denom
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
+    return round(100 * max(0.0, centre - half), 1), round(100 * min(1.0, centre + half), 1)
+
+
+def internal_identities(raw: str | None = None) -> tuple[set[str], set[str]]:
+    """(internal, forced_real) keys from ADMIN_INTERNAL_IDENTITIES (comma, semicolon or newline separated).
+
+    An entry matches a user id, a full identity, the typed-name part or the visitor-id part of an identity,
+    case-insensitively. A leading ``!`` marks the entry as a real user, exempt from the session-count fallback.
+    """
+    text = os.getenv("ADMIN_INTERNAL_IDENTITIES", "") if raw is None else raw
+    internal: set[str] = set()
+    real: set[str] = set()
+    for item in re.split(r"[,;\n]", text):
+        item = item.strip().lower()
+        if item.startswith("!"):
+            real.add(item[1:].strip())
+        elif item:
+            internal.add(item)
+    return internal, real
+
+
+def _identity_keys(user_id: str | None, identity: str | None) -> set[str]:
+    keys = {user_id.lower()} if user_id else set()
+    if identity:
+        low = identity.lower()
+        keys.add(low)
+        keys.update(part for part in low.split("~") if part)
+    return keys
+
+
+def classify_internal(user_id: str | None, identity: str | None, session_count: int,
+                      internal: set[str], real: set[str]) -> str | None:
+    """Why a user is treated as internal ("listed" or "many_sessions"), or None for a real user.
+
+    The explicit list wins in both directions: a listed key is internal, a ``!`` key is real. Only users on
+    neither list fall back to the session-count rule.
+    """
+    keys = _identity_keys(user_id, identity)
+    if keys & internal:
+        return "listed"
+    if keys & real:
+        return None
+    return "many_sessions" if session_count >= INTERNAL_MIN_SESSIONS else None
+
+
+def classify_call(exit_reason: str | None, duration_seconds: float | None, user_turns: int,
+                  started_at: datetime | None, now: datetime) -> str:
+    """"valid", "ghost" (nobody really spoke), "unclosed" (stale, never ended cleanly) or "live" (recent, open).
+
+    A handoff is always valid: the user got to the end of the flow whatever the clock says.
+    """
+    if exit_reason in HANDOFF_REASONS:
+        return "valid"
+    if exit_reason is None:
+        if started_at is not None:
+            if started_at.tzinfo is None:
+                started_at = started_at.replace(tzinfo=timezone.utc)
+            if now - started_at > STALE_AFTER:
+                return "unclosed"
+        return "live"
+    if user_turns <= 0 or (duration_seconds is not None and duration_seconds < GHOST_MAX_SECONDS):
+        return "ghost"
+    return "valid"
+
+
+class CallFact(NamedTuple):
+    id: str
+    user_id: str | None
+    exit_reason: str | None
+    final_stage: int | None
+    duration_seconds: float | None
+    started_at: datetime | None
+    user_turns: int
+    kind: str                    # valid | ghost | unclosed | live
+    internal: str | None         # None for a real user, else why we think it is internal
+
+    @property
+    def is_real_valid(self) -> bool:
+        return self.kind == "valid" and self.internal is None
+
+
+async def _call_facts(s: AsyncSession, start: datetime, end: datetime | None, now: datetime) -> list[CallFact]:
+    """One row per call in [start, end) with its quality class and whether its user looks internal."""
+    user_turns = (select(Message.session_id.label("sid"), func.count(Message.id).label("n"))
+                  .where(Message.speaker == "User").group_by(Message.session_id).subquery())
+    stmt = (select(ConversationSession.id, ConversationSession.user_id, ConversationSession.exit_reason,
+                   ConversationSession.final_stage, ConversationSession.duration_seconds,
+                   ConversationSession.started_at, func.coalesce(user_turns.c.n, 0), User.identity)
+            .select_from(ConversationSession)
+            .outerjoin(user_turns, user_turns.c.sid == ConversationSession.id)
+            .outerjoin(User, User.id == ConversationSession.user_id)
+            .where(ConversationSession.started_at >= start))
+    if end is not None:
+        stmt = stmt.where(ConversationSession.started_at < end)
+    rows = (await s.execute(stmt)).all()
+    per_user = dict((await s.execute(
+        select(ConversationSession.user_id, func.count(ConversationSession.id))
+        .where(ConversationSession.user_id.is_not(None)).group_by(ConversationSession.user_id))).all())
+    internal, real = internal_identities()
+    return [CallFact(sid, uid, reason, stage, dur, started, int(turns),
+                     classify_call(reason, dur, int(turns), started, now),
+                     classify_internal(uid, ident, per_user.get(uid, 0), internal, real) if uid else None)
+            for sid, uid, reason, stage, dur, started, turns, ident in rows]
+
+
+def conversion_summary(facts: list[CallFact]) -> dict[str, Any]:
+    """Handoff conversion over real, valid calls, with n and a 95% interval so small samples are not over-read."""
+    base = [f for f in facts if f.is_real_valid]
+    k = sum(1 for f in base if f.exit_reason in HANDOFF_REASONS)
+    ci = wilson_interval(k, len(base))
+    return {"handoffs": k, "valid_calls": len(base), "pct": _pct(k, len(base)),
+            "ci_low": ci[0] if ci else None, "ci_high": ci[1] if ci else None}
+
+
+def call_quality_counts(facts: list[CallFact]) -> dict[str, int]:
+    return {"total": len(facts), "valid": sum(1 for f in facts if f.kind == "valid"),
+            "ghost": sum(1 for f in facts if f.kind == "ghost"),
+            "unclosed": sum(1 for f in facts if f.kind == "unclosed"),
+            "in_progress": sum(1 for f in facts if f.kind == "live"),
+            "internal": sum(1 for f in facts if f.internal is not None),
+            "real_valid": sum(1 for f in facts if f.is_real_valid)}
+
+
 def parse_day(value: str | None, end: bool = False) -> datetime | None:
     if not value:
         return None
@@ -119,27 +259,32 @@ def _apply_session_filters(stmt, f: dict[str, Any]):
 
 
 # ----------------------------------------------------------------- KPIs
-async def metrics(s: AsyncSession, days: int = 30) -> dict[str, Any]:
-    since = datetime.now(timezone.utc) - timedelta(days=max(1, days))
-    rows = (await s.execute(
-        select(ConversationSession.id, ConversationSession.exit_reason, ConversationSession.final_stage,
-               ConversationSession.duration_seconds)
-        .where(ConversationSession.started_at >= since)
-    )).all()
+async def metrics(s: AsyncSession, days: int = 30, scope: str = "all") -> dict[str, Any]:
+    """KPIs for the last ``days``. ``scope="real"`` keeps only valid calls from real users in every figure;
+    the default ``"all"`` keeps every call, so existing numbers do not move. The new ``call_quality`` and
+    ``handoff_conversion`` blocks are always computed on real, valid calls.
+    """
+    now = datetime.now(timezone.utc)
+    window = timedelta(days=max(1, days))
+    since = now - window
+    all_facts = await _call_facts(s, since, None, now)
+    prev_facts = await _call_facts(s, since - window, since, now)
+    facts = [f for f in all_facts if scope != "real" or f.is_real_valid]
+    keep = {f.id for f in facts}
+    rows = facts
     total = len(rows)
     reasons = Counter((r.exit_reason or "in_progress") for r in rows)
     reached_pitch = sum(1 for r in rows if (r.final_stage or 1) >= 4)
     durations = [r.duration_seconds for r in rows if r.duration_seconds is not None]
-    ttfts = [t for (t,) in (await s.execute(
-        select(Message.ttft_ms).join(ConversationSession, Message.session_id == ConversationSession.id)
+    ttfts = [t for sid, t in (await s.execute(
+        select(Message.session_id, Message.ttft_ms)
+        .join(ConversationSession, Message.session_id == ConversationSession.id)
         .where(ConversationSession.started_at >= since, Message.speaker == "Simran", Message.ttft_ms.is_not(None))
-    )).all()]
-    flagged = (await s.execute(
-        select(func.count(Message.id)).join(ConversationSession, Message.session_id == ConversationSession.id)
-        .where(ConversationSession.started_at >= since, Message.flagged_issue.is_(True))
-    )).scalar_one()
-    user_ids = {uid for (uid,) in (await s.execute(
-        select(ConversationSession.user_id).where(ConversationSession.started_at >= since).distinct())).all() if uid}
+    )).all() if sid in keep]
+    flagged = sum(1 for (sid,) in (await s.execute(
+        select(Message.session_id).join(ConversationSession, Message.session_id == ConversationSession.id)
+        .where(ConversationSession.started_at >= since, Message.flagged_issue.is_(True)))).all() if sid in keep)
+    user_ids = {r.user_id for r in rows if r.user_id}
     users = (await s.execute(select(User).where(User.id.in_(user_ids)))).scalars().all() if user_ids else []
     avg_complete = round(sum(completeness(u) for u in users) / len(users)) if users else None
     msg_rows = (await s.execute(
@@ -148,14 +293,21 @@ async def metrics(s: AsyncSession, days: int = 30) -> dict[str, Any]:
         .where(ConversationSession.started_at >= since).order_by(Message.session_id, Message.turn_index))).all()
     per_session: dict[str, list[tuple[str, str, Any]]] = {}
     for sid, speaker, text, fields in msg_rows:
-        per_session.setdefault(sid, []).append((speaker, text, fields))
+        if sid in keep:
+            per_session.setdefault(sid, []).append((speaker, text, fields))
     asked_total = captured_total = auto_total = 0
     for turns in per_session.values():
         ex = extraction(turns)
         asked_total += len(ex["asked"])
         captured_total += len(ex["captured"])
         auto_total += len(ex["auto"])
+    current_conv, previous_conv = conversion_summary(all_facts), conversion_summary(prev_facts)
+    delta = (round(current_conv["pct"] - previous_conv["pct"], 1)
+             if current_conv["valid_calls"] and previous_conv["valid_calls"] else None)
     return {
+        "scope": scope,
+        "call_quality": call_quality_counts(all_facts),
+        "handoff_conversion": {**current_conv, "previous": previous_conv, "delta_pts": delta},
         "unique_users": len(user_ids),
         "profile_completeness_pct": avg_complete,
         "answers_asked": asked_total,

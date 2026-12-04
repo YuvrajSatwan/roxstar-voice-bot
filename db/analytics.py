@@ -560,6 +560,78 @@ async def overview(s: AsyncSession, days: int = 30) -> dict[str, Any]:
     }
 
 
+# ------------------------------------------------------------- audience
+MIN_SEGMENT_CALLS = 5   # a segment with fewer calls than this is listed but never given a conversion rate
+_SEGMENT_FIELDS = {
+    "role": "musical_role", "city": "location", "referral": "referral_source", "occupation": "occupation",
+    "expectation": "expectations", "comfort": "singing_comfort",
+}
+_QUALITY_FIELDS = ("name", "location", "musical_role", "singing_comfort", "referral_source", "occupation",
+                   "expectations", "music_taste", "hobbies")
+
+
+def _segment_values(verdicts: dict[str, dict[str, Any]]) -> dict[str, list[str]]:
+    """Canonical segment values for one user, one list per dimension ("unknown" when nothing usable)."""
+    out: dict[str, list[str]] = {}
+    for dim, field in _SEGMENT_FIELDS.items():
+        v = verdicts[field]
+        keep = v["status"] in (norm.VALID, norm.NORMALISED) or (dim == "city" and v["status"] == norm.UNVERIFIED)
+        out[dim] = [v["value"]] if keep and v["value"] else ["unknown"]
+    taste = verdicts["music_taste"]
+    out["taste"] = list(taste["value"]) if taste["value"] else ["unknown"]
+    return out
+
+
+async def audience(s: AsyncSession, days: int = 30) -> dict[str, Any]:
+    """Who the real, valid callers are, and how each segment converts. Read-time normalised, never stored.
+
+    A segment shows a conversion rate only from MIN_SEGMENT_CALLS calls; below that it is listed with counts
+    so a 1-of-1 or 0-of-2 segment is not mistaken for a trend.
+    """
+    days = max(1, days)
+    now = datetime.now(timezone.utc)
+    facts = [f for f in await _call_facts(s, now - timedelta(days=days), None, now) if f.is_real_valid]
+    user_ids = {f.user_id for f in facts if f.user_id}
+    users = {u.id: u for u in (await s.execute(select(User).where(User.id.in_(user_ids)))).scalars().all()} if user_ids else {}
+    verdicts = {uid: norm.normalize_user(u.to_dict()) for uid, u in users.items()}
+    segs = {dim: {} for dim in (*_SEGMENT_FIELDS, "taste")}
+    for f in facts:
+        v = verdicts.get(f.user_id)
+        values = _segment_values(v) if v else {dim: ["unknown"] for dim in segs}
+        for dim, vals in values.items():
+            for val in vals:
+                b = segs[dim].setdefault(val, {"value": val, "calls": 0, "handoffs": 0, "users": set()})
+                b["calls"] += 1
+                b["handoffs"] += 1 if f.exit_reason in HANDOFF_REASONS else 0
+                if f.user_id:
+                    b["users"].add(f.user_id)
+    segments = {}
+    for dim, table in segs.items():
+        rows = []
+        for b in sorted(table.values(), key=lambda x: (x["value"] == "unknown", -x["calls"], x["value"])):
+            enough = b["calls"] >= MIN_SEGMENT_CALLS
+            ci = wilson_interval(b["handoffs"], b["calls"]) if enough else None
+            rows.append({"value": b["value"], "calls": b["calls"], "users": len(b["users"]), "handoffs": b["handoffs"],
+                         "conversion_pct": _pct(b["handoffs"], b["calls"]) if enough else None,
+                         "ci_low": ci[0] if ci else None, "ci_high": ci[1] if ci else None, "too_few": not enough})
+        segments[dim] = rows
+    quality: dict[str, dict[str, int]] = {}
+    for field in _QUALITY_FIELDS:
+        counts = Counter(v[field]["status"] for v in verdicts.values())
+        quality[field] = {st: counts.get(st, 0) for st in (norm.VALID, norm.NORMALISED, norm.UNVERIFIED, norm.REFUSED,
+                                                           norm.OFF_TOPIC, norm.GARBAGE, norm.EMPTY)}
+    filled = valid = 0
+    for uid, u in users.items():
+        filled += completeness(u)
+        valid += norm.valid_completeness(u.to_dict(), PROFILE_FIELDS)
+    return {
+        "window_days": days, "calls": len(facts), "users": len(users), "min_segment_calls": MIN_SEGMENT_CALLS,
+        "segments": segments, "field_quality": quality,
+        "completeness": {"filled_pct": round(filled / len(users)) if users else None,
+                         "valid_pct": round(valid / len(users)) if users else None},
+    }
+
+
 # ------------------------------------------------------------- sessions
 async def list_sessions(s: AsyncSession, *, page: int = 1, page_size: int = 25, **filters: Any) -> dict[str, Any]:
     page, page_size = max(1, page), min(max(1, page_size), 200)
@@ -649,9 +721,14 @@ async def flag_message(s: AsyncSession, message_id: str, *, flagged: bool = True
 
 # ---------------------------------------------------------------- users
 async def list_users(s: AsyncSession, *, page: int = 1, page_size: int = 25, city: str | None = None,
-                     role: str | None = None, song: str | None = None, q: str | None = None) -> dict[str, Any]:
+                     role: str | None = None, song: str | None = None, q: str | None = None,
+                     role_norm: str | None = None, city_norm: str | None = None) -> dict[str, Any]:
     page, page_size = max(1, page), min(max(1, page_size), 200)
     stmt = select(User)
+    if role_norm or city_norm:
+        resolved = await _resolve_filters(s, {"role_norm": role_norm, "city_norm": city_norm})
+        ids = resolved["_user_ids"]
+        stmt = stmt.where(User.id.in_(ids) if ids else false())
     if city:
         stmt = stmt.where(User.location.ilike(_like(city), escape="\\"))
     if role:
@@ -666,8 +743,8 @@ async def list_users(s: AsyncSession, *, page: int = 1, page_size: int = 25, cit
     )).scalars().all()
 
     everyone = (await s.execute(select(User.location, User.musical_role, User.favorite_song))).all()
-    cities = Counter((c or "").strip().title() for c, _, _ in everyone if c and c.strip())
-    roles = Counter((r or "").strip().lower() for _, r, _ in everyone if r and r.strip())
+    cities = Counter(canonical_city(c) for c, _, _ in everyone if c and c.strip())
+    roles = Counter(canonical_role(r) for _, r, _ in everyone if r and r.strip())
     songs = Counter((sg or "").strip().title() for _, _, sg in everyone if sg and sg.strip())
     return {
         "page": page, "page_size": page_size, "total": total,

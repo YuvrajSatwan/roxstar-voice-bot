@@ -935,3 +935,33 @@ def test_session_filters_stage_outcome_scope_and_normalised_role_city(tmp_path: 
         assert {r["session_id"] for r in exported["rows"]} == {ids["duet"], ids["drop"]}
     finally:
         runner.close()
+
+
+# ---------------------------------------------------------------------------------- audience
+def test_audience_segments_use_canonical_values_and_hold_back_tiny_conversion_rates(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    # 6 "both" callers (दोनों) in Mumbai ("bombay"): 3 hand off. 1 listener in Delhi, who leaves.
+    for i in range(6):
+        _run_session(url, identity=f"b{i}", exit_reason="duet_handoff" if i < 3 else "user_disconnected",
+                     fields={"musical_role": "दोनों", "location": "main bombay se", "referral_source": "reels"})
+    _run_session(url, identity="solo", exit_reason="user_disconnected",
+                 fields={"musical_role": "main sirf sunta hoon", "location": "Delhi", "expectations": "******"})
+    runner = _admin(url)
+    try:
+        a = json.loads(_call(runner, "GET", "/api/admin/audience?days=30").body)
+        assert a["calls"] == 7 and a["users"] == 7
+        role = {r["value"]: r for r in a["segments"]["role"]}
+        assert role["both"]["calls"] == 6 and role["both"]["handoffs"] == 3 and role["both"]["conversion_pct"] == 50.0
+        assert role["both"]["ci_low"] < 50.0 < role["both"]["ci_high"] and role["both"]["too_few"] is False
+        assert role["listener"]["calls"] == 1 and role["listener"]["conversion_pct"] is None and role["listener"]["too_few"]
+        assert {c["value"] for c in a["segments"]["city"]} == {"Mumbai", "Delhi"}
+        assert {r["value"]: r["calls"] for r in a["segments"]["referral"]}["instagram"] == 6  # "reels"
+        assert a["field_quality"]["expectations"]["garbage"] == 1   # the masked answer is not a usable answer
+        assert a["completeness"]["valid_pct"] <= a["completeness"]["filled_pct"]
+        # Users tab: breakdowns and the normalised filters agree with the audience view
+        users = json.loads(_call(runner, "GET", "/api/admin/users?role_norm=both").body)
+        assert users["total"] == 6
+        assert {x["name"]: x["count"] for x in users["breakdown"]["roles"]}["both"] == 6
+        assert {x["name"]: x["count"] for x in users["breakdown"]["top_cities"]}["Mumbai"] == 6
+    finally:
+        runner.close()

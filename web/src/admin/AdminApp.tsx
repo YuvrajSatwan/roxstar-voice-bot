@@ -14,6 +14,7 @@ import { fmtDate, fmtDuration, fmtMs } from './format';
 import { SessionReplay } from './SessionReplay';
 import { UserDrawer } from './UserDrawer';
 import { useUrlState, type UrlParams } from './useUrlState';
+import { Audience } from './views/Audience';
 import { Funnel } from './views/Funnel';
 import { Health } from './views/Health';
 import type { Drill } from './views/parts';
@@ -201,7 +202,7 @@ function Sessions({ params, patch, onOpen, refreshKey }: { params: UrlParams; pa
 }
 
 function Users({ onOpenUser, refreshKey }: { onOpenUser: (id: string) => void; refreshKey: number }) {
-  const [filters, setFilters] = useState({ city: '', role: '', song: '', q: '' });
+  const [filters, setFilters] = useState({ city_norm: '', role_norm: '', song: '', q: '' });
   const [page, setPage] = useState(1);
   const [data, setData] = useState<UsersData | null>(null);
   const [error, setError] = useState('');
@@ -223,8 +224,8 @@ function Users({ onOpenUser, refreshKey }: { onOpenUser: (id: string) => void; r
         <section className="grid3">
           {(
             [
-              ['Musical role', breakdown.roles, 'role'],
-              ['Top cities', breakdown.top_cities, 'city'],
+              ['Musical role', breakdown.roles, 'role_norm'],
+              ['Top cities', breakdown.top_cities, 'city_norm'],
               ['Top songs', breakdown.top_songs, 'song'],
             ] as const
           ).map(([title, items, key]) => (
@@ -244,10 +245,15 @@ function Users({ onOpenUser, refreshKey }: { onOpenUser: (id: string) => void; r
       <section className="card">
         <div className="filters">
           <input placeholder="Search name" value={filters.q} onChange={(e) => set('q', e.target.value)} />
-          <input placeholder="City" value={filters.city} onChange={(e) => set('city', e.target.value)} />
-          <input placeholder="Role (listener, singer…)" value={filters.role} onChange={(e) => set('role', e.target.value)} />
+          <input placeholder="City (e.g. Mumbai)" value={filters.city_norm} onChange={(e) => set('city_norm', e.target.value)} />
+          <select aria-label="Musical role" value={filters.role_norm} onChange={(e) => set('role_norm', e.target.value)}>
+            <option value="">Any role</option>
+            {['listener', 'singer', 'both', 'unknown'].map((r) => (
+              <option key={r} value={r}>{r[0].toUpperCase() + r.slice(1)}</option>
+            ))}
+          </select>
           <input placeholder="Favourite song" value={filters.song} onChange={(e) => set('song', e.target.value)} />
-          <button type="button" className="btn btn--small" onClick={() => setFilters({ city: '', role: '', song: '', q: '' })}>
+          <button type="button" className="btn btn--small" onClick={() => setFilters({ city_norm: '', role_norm: '', song: '', q: '' })}>
             Clear filters
           </button>
           <button type="button" className="btn btn--small" onClick={() => adminApi.exportData('csv', {}, false, 'users')}>
@@ -314,10 +320,11 @@ function Users({ onOpenUser, refreshKey }: { onOpenUser: (id: string) => void; r
   );
 }
 
-type Tab = 'health' | 'funnel' | 'sessions' | 'users';
+type Tab = 'health' | 'funnel' | 'audience' | 'sessions' | 'users';
 const TABS: [Tab, string][] = [
   ['health', 'Health'],
   ['funnel', 'Funnel'],
+  ['audience', 'Audience'],
   ['sessions', 'Conversations'],
   ['users', 'Users'],
 ];
@@ -393,7 +400,7 @@ export function AdminApp() {
           </nav>
         )}
         <div className="admin-actions">
-          {authed && (tab === 'health' || tab === 'funnel') && (
+          {authed && (tab === 'health' || tab === 'funnel' || tab === 'audience') && (
             <select value={days} onChange={(e) => patch({ win: Number(e.target.value) === 30 ? '' : e.target.value })} aria-label="Time window">
               {[1, 7, 30, 90].map((d) => (
                 <option key={d} value={d}>
@@ -428,6 +435,7 @@ export function AdminApp() {
         {!authed && <KeyGate onSubmit={unlock} error={gateError} />}
         {authed && tab === 'health' && <Health days={days} refreshKey={refreshKey} onDrill={drill} />}
         {authed && tab === 'funnel' && <Funnel days={days} refreshKey={refreshKey} onDrill={drill} />}
+        {authed && tab === 'audience' && <Audience days={days} refreshKey={refreshKey} onDrill={drill} />}
         {authed && tab === 'sessions' && <Sessions params={params} patch={patch} onOpen={openSession} refreshKey={refreshKey} />}
         {authed && tab === 'users' && <Users onOpenUser={openUser} refreshKey={refreshKey} />}
       </main>

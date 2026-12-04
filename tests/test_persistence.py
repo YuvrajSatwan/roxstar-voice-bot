@@ -737,3 +737,65 @@ def test_goodbyes_are_not_stored_as_profile_answers() -> None:
             assert r.clean_answer(field, text) is None, (field, text)
     assert r.clean_answer("hobbies", "movies dekhna") == "movies dekhna"
     assert r.clean_answer("music_taste", "Arijit aur Punjabi") == "Arijit aur Punjabi"
+
+
+# ---------------------------------------------------------------- call quality and internal traffic
+def test_wilson_interval_shows_how_little_a_small_sample_says() -> None:
+    from sts_lab.db.analytics import wilson_interval
+    assert wilson_interval(0, 0) is None
+    lo, hi = wilson_interval(19, 122)
+    assert 10 < lo < 11.5 and 22 < hi < 24  # 15.6% observed, honestly wide
+    assert wilson_interval(0, 5)[0] == 0.0 and wilson_interval(5, 5)[1] == 100.0
+    narrow = wilson_interval(190, 1220)
+    assert narrow[1] - narrow[0] < hi - lo
+
+
+def test_classify_call_ghost_unclosed_live_and_handoff() -> None:
+    from datetime import datetime, timedelta, timezone
+    from sts_lab.db.analytics import classify_call
+    now = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+    old, fresh = now - timedelta(hours=2), now - timedelta(minutes=2)
+    assert classify_call("user_disconnected", 80.0, 5, old, now) == "valid"
+    assert classify_call("abandoned", 80.0, 0, old, now) == "ghost"       # nobody spoke
+    assert classify_call("user_disconnected", 9.0, 3, old, now) == "ghost"  # under 15 s
+    assert classify_call(None, None, 4, old, now) == "unclosed"
+    assert classify_call(None, None, 4, fresh, now) == "live"
+    assert classify_call(None, None, 0, old.replace(tzinfo=None), now) == "unclosed"  # SQLite naive datetimes
+    assert classify_call("duet_handoff", 10.0, 0, old, now) == "valid"    # a handoff is never a ghost
+
+
+def test_internal_list_wins_and_session_count_is_the_fallback() -> None:
+    from sts_lab.db.analytics import classify_internal, internal_identities
+    internal, real = internal_identities("Dev~abcd1234; tester ,\n!Priya")
+    assert internal == {"dev~abcd1234", "tester"} and real == {"priya"}
+    assert classify_internal("u1", "Dev~abcd1234", 1, internal, real) == "listed"
+    assert classify_internal("u2", "Tester~zzzz", 1, internal, real) == "listed"      # typed-name part matches
+    assert classify_internal("u3", "Ghost~1234", 9, internal, real) == "many_sessions"  # fallback
+    assert classify_internal("u4", "Priya~ffff", 27, internal, real) is None           # "!" overrides the fallback
+    assert classify_internal("u5", "Asha~0000", 4, internal, real) is None
+    assert classify_internal(None, None, 0, internal, real) is None
+
+
+def test_metrics_split_real_valid_calls_from_ghosts_and_internal_users(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ADMIN_INTERNAL_IDENTITIES", "devuser")
+    url = _url(tmp_path)
+    _run_session(url, identity="Aman", exit_reason="duet_handoff")
+    _run_session(url, identity="Riya", exit_reason="user_disconnected")
+    _run_session(url, identity="Zed", exit_reason="abandoned", turns=0)          # ghost: no user turns
+    _run_session(url, identity="DevUser", exit_reason="duet_handoff")            # listed internal
+    for _ in range(5):                                                           # fallback: 5 sessions
+        _run_session(url, identity="Loop", exit_reason="user_disconnected")
+    runner = _admin(url)
+    try:
+        m = json.loads(_call(runner, "GET", "/api/admin/metrics").body)
+        assert m["total_conversations"] == 9 and m["duet_conversion_rate"] == round(100 * 2 / 9, 1)  # old numbers intact
+        q = m["call_quality"]
+        assert (q["total"], q["ghost"], q["internal"], q["real_valid"]) == (9, 1, 6, 2)
+        hc = m["handoff_conversion"]
+        assert (hc["handoffs"], hc["valid_calls"], hc["pct"]) == (1, 2, 50.0)
+        assert hc["ci_low"] < 50.0 < hc["ci_high"] and hc["previous"]["valid_calls"] == 0 and hc["delta_pts"] is None
+        real = json.loads(_call(runner, "GET", "/api/admin/metrics?scope=real").body)
+        assert real["scope"] == "real" and real["total_conversations"] == 2 and real["unique_users"] == 2
+        assert real["duet_conversion_rate"] == 50.0
+    finally:
+        runner.close()

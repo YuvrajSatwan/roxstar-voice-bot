@@ -1018,3 +1018,51 @@ def test_session_detail_has_summary_flags_and_neighbours(tmp_path: Path) -> None
         assert g["neighbors"]["newer"] is None and g["neighbors"]["older"] == b
     finally:
         runner.close()
+
+
+# ---------------------------------------------------------------------------------- query counts
+def _count_queries(url: str, work) -> int:
+    """Number of SQL statements the read path issues for ``work(session)``."""
+    from sqlalchemy import event
+
+    async def go() -> int:
+        db = await acquire_database(url)
+        seen: list[str] = []
+        listener = lambda conn, cur, stmt, params, ctx, many: seen.append(stmt)  # noqa: E731
+        await db.ensure_schema()
+        event.listen(db.engine.sync_engine, "before_cursor_execute", listener)
+        try:
+            async with db.session() as s:
+                await work(s)
+        finally:
+            event.remove(db.engine.sync_engine, "before_cursor_execute", listener)
+            await release_database(db)
+        return len(seen)
+
+    return asyncio.run(go())
+
+
+def test_user_lists_do_not_issue_a_query_per_user(tmp_path: Path) -> None:
+    from sts_lab.db import analytics
+    url = _url(tmp_path)
+    for i in range(3):
+        _run_session(url, identity=f"few{i}", fields={"location": "Delhi"})
+    few = _count_queries(url, lambda s: analytics.list_users(s, page_size=50))
+    few_export = _count_queries(url, lambda s: analytics.export_users(s))
+    for i in range(12):
+        _run_session(url, identity=f"many{i}", fields={"location": "Pune"})
+    many = _count_queries(url, lambda s: analytics.list_users(s, page_size=50))
+    many_export = _count_queries(url, lambda s: analytics.export_users(s))
+    assert few == many and few_export == many_export, (few, many, few_export, many_export)
+    rows = asyncio.run(_users_page(url))
+    assert len(rows) == 15 and all(r["session_count"] == 1 and r["last_session_at"] for r in rows)
+
+
+async def _users_page(url: str) -> list[dict]:
+    from sts_lab.db import analytics
+    db = await acquire_database(url)
+    try:
+        async with db.session() as s:
+            return (await analytics.list_users(s, page_size=50))["items"]
+    finally:
+        await release_database(db)

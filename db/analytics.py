@@ -17,7 +17,7 @@ from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, NamedTuple
 
-from sqlalchemy import false, func, or_, select
+from sqlalchemy import case, false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import conversation_rules as rules
@@ -351,7 +351,9 @@ async def metrics(s: AsyncSession, days: int = 30, scope: str = "all") -> dict[s
     users = (await s.execute(select(User).where(User.id.in_(user_ids)))).scalars().all() if user_ids else []
     avg_complete = round(sum(completeness(u) for u in users) / len(users)) if users else None
     msg_rows = (await s.execute(
-        select(Message.session_id, Message.speaker, Message.transcript, Message.profile_fields_captured)
+        select(Message.session_id, Message.speaker,
+               case((Message.speaker == "Simran", Message.transcript), else_=None),  # user text is not needed here
+               Message.profile_fields_captured)
         .join(ConversationSession, Message.session_id == ConversationSession.id)
         .where(ConversationSession.started_at >= since).order_by(Message.session_id, Message.turn_index))).all()
     per_session: dict[str, list[tuple[str, str, Any]]] = {}
@@ -878,7 +880,7 @@ async def list_users(s: AsyncSession, *, page: int = 1, page_size: int = 25, cit
     songs = Counter((sg or "").strip().title() for _, _, sg in everyone if sg and sg.strip())
     return {
         "page": page, "page_size": page_size, "total": total,
-        "items": [await _user_row(s, u) for u in users],
+        "items": await _user_rows(s, list(users)),
         "breakdown": {
             "roles": [{"name": k, "count": v} for k, v in roles.most_common(10)],
             "top_cities": [{"name": k, "count": v} for k, v in cities.most_common(10)],
@@ -887,14 +889,30 @@ async def list_users(s: AsyncSession, *, page: int = 1, page_size: int = 25, cit
     }
 
 
-async def _user_row(s: AsyncSession, u: User) -> dict[str, Any]:
-    count, last = (await s.execute(
-        select(func.count(ConversationSession.id), func.max(ConversationSession.started_at))
-        .where(ConversationSession.user_id == u.id))).one()
+def _user_dict(u: User, count: int, last: datetime | None) -> dict[str, Any]:
     d = u.to_dict()
     d.update(session_count=count, last_session_at=iso(last), completeness=completeness(u),
              visitor=u.identity.split("~", 1)[1] if "~" in u.identity else None)
     return d
+
+
+async def _user_rows(s: AsyncSession, users: list[User]) -> list[dict[str, Any]]:
+    """Dicts for many users using ONE grouped query for call counts, instead of one query per user."""
+    if not users:
+        return []
+    stats: dict[str, tuple[int, datetime | None]] = {}
+    for i in range(0, len(users), 500):   # chunked: keeps bound parameters far below database limits
+        for uid, n, last in (await s.execute(
+                select(ConversationSession.user_id, func.count(ConversationSession.id),
+                       func.max(ConversationSession.started_at))
+                .where(ConversationSession.user_id.in_([u.id for u in users[i:i + 500]]))
+                .group_by(ConversationSession.user_id))).all():
+            stats[uid] = (n, last)
+    return [_user_dict(u, *stats.get(u.id, (0, None))) for u in users]
+
+
+async def _user_row(s: AsyncSession, u: User) -> dict[str, Any]:
+    return (await _user_rows(s, [u]))[0]
 
 
 async def get_user(s: AsyncSession, user_id: str) -> dict[str, Any] | None:
@@ -970,7 +988,7 @@ USER_EXPORT_COLUMNS = ["user_id", "name", "identity", "location", "occupation", 
 
 async def export_users(s: AsyncSession, *, limit: int = 20000) -> list[dict[str, Any]]:
     users = (await s.execute(select(User).order_by(User.created_at).limit(max(1, min(limit, 100000))))).scalars().all()
-    return [await _user_row(s, u) for u in users]
+    return await _user_rows(s, list(users))
 
 
 def _flat(value: Any) -> Any:

@@ -165,7 +165,22 @@ export interface UserDetail {
   sessions: SessionRow[];
 }
 
+export interface CallSummary {
+  call_kind: 'valid' | 'ghost' | 'unclosed' | 'live';
+  internal: string | null;
+  final_stage: number;
+  user_turns: number;
+  simran_turns: number;
+  missed: string[];
+  flagged_turns: { id: string; turn_index: number; reason: string | null }[];
+  last_simran_line: string | null;
+  last_user_line: string | null;
+  story: string;
+}
+
 export interface SessionDetail {
+  summary: CallSummary;
+  neighbors: { older: string | null; newer: string | null };
   extraction: Extraction;
   session: SessionRow;
   user: UserRow | null;

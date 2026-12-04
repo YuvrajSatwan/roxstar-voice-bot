@@ -992,3 +992,29 @@ def test_quality_flags_repeated_lines_length_and_withheld_latency(tmp_path: Path
         assert qd["speed"]["tokens_per_second_p50"] == 20.0
     finally:
         runner.close()
+
+
+# ------------------------------------------------------------------------------ replay summary
+def test_session_detail_has_summary_flags_and_neighbours(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    a = _run_session(url, identity="R1", exit_reason="user_disconnected", fields={"location": "Delhi"})
+    b = _run_session(url, identity="R2", exit_reason="duet_handoff",
+                     fields={"location": "Pune", "musical_role": "singer", "expectations": "duet", "duet_attempted": "true"})
+    ghost = _run_session(url, identity="R3", exit_reason="abandoned", turns=0)
+    _backdate(url, a, days=3)
+    _backdate(url, b, days=2)
+    runner = _admin(url)
+    try:
+        d = json.loads(_call(runner, "GET", f"/api/admin/sessions/{b}").body)
+        assert d["neighbors"] == {"older": a, "newer": ghost}
+        assert d["summary"]["call_kind"] == "valid" and "handed off to a duet" in d["summary"]["story"]
+        assert d["summary"]["final_stage"] == 4 and d["summary"]["flagged_turns"] == []
+        first_user = next(m for m in d["messages"] if m["speaker"] == "User")
+        assert _call(runner, "POST", f"/api/admin/messages/{first_user['id']}/flag", {"reason": "other"}).status == 200
+        d = json.loads(_call(runner, "GET", f"/api/admin/sessions/{b}").body)
+        assert [f["id"] for f in d["summary"]["flagged_turns"]] == [first_user["id"]]
+        g = json.loads(_call(runner, "GET", f"/api/admin/sessions/{ghost}").body)
+        assert g["summary"]["call_kind"] == "ghost" and g["summary"]["story"].startswith("Ghost call")
+        assert g["neighbors"]["newer"] is None and g["neighbors"]["older"] == b
+    finally:
+        runner.close()

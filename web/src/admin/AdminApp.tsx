@@ -447,6 +447,7 @@ export function AdminApp() {
         <SessionReplay
           sessionId={openId}
           onClose={() => openSession(null)}
+          onNavigate={openSession}
           onDeleted={() => {
             openSession(null);
             setRefreshKey((k) => k + 1);

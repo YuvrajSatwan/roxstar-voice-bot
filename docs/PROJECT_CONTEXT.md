@@ -124,7 +124,7 @@ flowchart TD
 6. **[`db/`](file:///y:/roxstar/sts_lab/db/)** — *Conversation persistence & admin analytics*:
    - `models.py` / `database.py` / `repository.py`: async SQLAlchemy (SQLite or PostgreSQL) users, sessions and messages.
    - `recorder.py`: non-blocking `SessionRecorder` used by `worker.py` (queue + single background writer, outage tolerant).
-   - `analytics.py` / `admin_api.py`: KPI, funnel, session, user and export queries behind `/api/admin/*` (key-protected). Dashboard at `/admin` in `web/src/admin/`. Details in [`ADMIN_DASHBOARD.md`](file:///y:/roxstar/sts_lab/docs/ADMIN_DASHBOARD.md).
+   - `analytics.py` / `admin_api.py`: KPI, funnel, session, user and export queries behind `/api/admin/*` (key-protected). Dashboard at `/admin` in `web/src/admin/`. Details in [`ADMIN_DASHBOARD.md`](file:///y:/roxstar/sts_lab/docs/ADMIN_DASHBOARD.md). Dashboard v2 (2026-12-04): tabs Health, Funnel, Audience, Quality, Conversations, Users; new read-only endpoints `/api/admin/overview`, `/audience`, `/quality`; calls classed valid/ghost/unclosed/live and cleaned at read time (`db/normalize.py`); no schema change. Frontend and backend must deploy together.
 
 7. **[`config.py`](file:///y:/roxstar/sts_lab/config.py)** — *Configuration*:
    - Loads environment variables into immutable `StsSettings` dataclass.
@@ -279,6 +279,7 @@ Stored in `.env` (copy from [`.env.example`](file:///y:/roxstar/sts_lab/.env.exa
 | `DATABASE_URL` | No | local SQLite `sts_lab.db` | Conversation database; use PostgreSQL (e.g. Neon) in production |
 | `STS_DB_ENABLED` | No | `true` | `false` turns conversation logging off |
 | `ADMIN_API_KEY` | Prod: Yes | empty | Key for `/api/admin/*`. Empty means loopback-only (requests with `X-Forwarded-For` are refused) |
+| `ADMIN_INTERNAL_IDENTITIES` | No | empty | Comma-separated ids/names treated as internal/test traffic on the dashboard; prefix `!` to force "real". Empty: users with 5+ sessions count as internal |
 
 ---
 

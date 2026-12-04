@@ -5,6 +5,27 @@ All notable changes, architectural pivots, and major additions to the **RoxStar 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
+
+## [Unreleased] - 2026-12-04
+
+### Added: admin dashboard v2 (branch `feat/integrate-admin-dashboard-v2`)
+- **Honest numbers.** Calls are classified at read time ([`db/analytics.py`](db/analytics.py)): *valid*, *ghost* (nobody spoke or under 15 s), *unclosed* (never ended cleanly, older than 30 min) or *live*; users are *internal* when listed in `ADMIN_INTERNAL_IDENTITIES` (a leading `!` forces "real") or, as a fallback, have 5+ sessions. Conversion is handoffs / valid calls from real users, shown with n and a 95% Wilson interval; percentages and period changes are withheld below 10 valid calls (segments: 5).
+- **New read-only endpoints** (additive; every old endpoint and field is unchanged): `GET /api/admin/overview`, `/audience`, `/quality`. `GET /metrics` gains `scope=real`, `call_quality`, `handoff_conversion`. `GET /sessions` and `/export` gain `final_stage`, `min_stage`, `outcome`, `call_kind`, `scope`, `days`, `role_norm`, `city_norm`; session rows gain `role_norm`, `city_norm`, `call_kind`, `internal`. `GET /sessions/{id}` gains `summary` and `neighbors`, and its user now includes completeness. `GET /users` gains `role_norm`, `city_norm`, and its role/city breakdowns now use canonical values.
+- **Read-time normalisation** ([`db/normalize.py`](db/normalize.py)): role, singing comfort, referral, city, taste, occupation, expectation. Each value gets a status (valid, normalised, unverified, refused, off_topic, garbage, empty) and the rule that decided it. No database row is changed.
+- **Dashboard** (`web/src/admin/`): tabs Health, Funnel, Audience, Quality, Conversations, Users; hero handoff conversion with generated insights, stage x exit matrix with click-through to the exact calls, an excluded-calls band, inline-SVG daily bars (pattern plus colour), audience segments with conversion and answer quality, quality view (flags, repeated lines, length, questions, speed), and a replay with a plain-language summary, jump to next flagged turn, older/newer call, copy link and inline delete confirmation. Tab, window, filters and open drawers live in the URL. Exit and flag labels are defined once in `constants.ts`.
+- **Performance:** `list_users` and `export_users` no longer run one query per user; `metrics()` no longer loads user transcripts.
+- **Tests:** 64 -> 123 (`tests/test_admin_normalize.py` is new; the rest are in `tests/test_persistence.py`).
+- Not changed: `prompt.py`, the recorder, DataPackets, tools, the user studio CSS, the database schema.
+
+### Fixed: garbage is no longer stored by auto-capture (2026-12-04)
+- [`db/conversation_rules.py`](db/conversation_rules.py) `clean_answer`: an unclear musical role is left blank instead of storing the user's sentence; questions put back to Simran ("Aap Kis Ho"), bare greetings ("Hallo"), keyboard mash, masked text, states or countries in a city field ("Bihar", "नेपाल"), and digits in a name or city are no longer stored. Names are capped at 3 words. Devanagari fillers ("मैं ... से", "मेरा नाम ... है") and Devanagari role words ("दोनों", "गाता", "सुनता") are now understood, so "mhm. दोनों" becomes `both`.
+- The dashboard cleaner ([`db/normalize.py`](db/normalize.py)) now reuses these rules, so what is refused at capture and what the dashboard calls unusable are one definition.
+- Only the auto-capture path changed. Values the model saves itself with `save_profile`, the recorder, `prompt.py` and the schema are untouched, and rows already stored are not edited (they are still cleaned at read time on the dashboard).
+- 126 tests pass (3 new).
+
+### Changed: "ye bataiye" is no longer flagged (2026-12-04)
+- The recorder ([`db/recorder.py`](db/recorder.py)) and the repair script ([`db/maintenance.py`](db/maintenance.py)) no longer add the automatic "interview-style phrase" flag, and the Quality tab no longer lists those lead-ins. Automatic flags of that kind already stored are hidden when read (flag counts, the Flagged filter, the replay, the export); no row was edited. A flag a reviewer sets by hand with that reason still counts. The "repeated line" auto-flag is unchanged. 131 tests pass.
+
 ## 2026-11-25 - Tester feedback: repeated voice turns, friend chat after the room visit
 - `worker.py`: Gemini 3.8 Live spoke again for every tool result. `save_profile` / `check_available_duets` now answer SILENT when she already spoke in that reply (`tool_reply`); they still ask for a reply when she has said nothing.
 - `text_chat.py`, `token_server.py`: with `room_visited=true` a friend-mode prompt is used (no invites, no card; invite replies are retried; friend canned lines). `prompt.py` untouched.

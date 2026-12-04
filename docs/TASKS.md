@@ -13,6 +13,7 @@ _The full list of completed tasks is in `TASKS_ARCHIVE.md`. Only open it if you 
 ## 2. Currently Ongoing Tasks
 
 - [x] **RoxStar integration, Phase 1 (2026-11-13, branch `feat/integrate-simran-onboarding`)**: login check, private per-user room, no second Simran, capacity / per-user / session-length limits, live duet list adapter (strict mode), popup-cancel call, and the `/simran` WebView page with its app bridge. 170 tests pass; frontend builds. Details in `CHANGELOG.md` and `PROJECT_CONTEXT.md` section 11.
+- [x] **Admin dashboard v2 (2026-12-04, branch `feat/dashboard-v2-on-onboarding`)**: Health / Funnel / Audience / Quality views, read-time call classification and answer cleaning, olive theme, auto-capture no longer stores garbage, "ye bataiye" no longer auto-flagged. Read-only, no schema change. Deploy-only commits (livekit pins, lazy admin loader, `STS_DASHBOARD_ONLY`) intentionally not taken. 181 tests pass (1 `.env`-dependent test fails in the full run); frontend builds; visual check done on a throwaway SQLite DB at 760/1240 px (380 px capture not conclusive).
 - [ ] **Next phases (other repos, each needs approval)**: rox-partyroom `active-duets` endpoint, rox-chat welcome message / queue / popup / `session-started` endpoint, Rox-Auth-K8s enqueue helper, mobile WebView work.
 
 

@@ -896,3 +896,42 @@ def test_overview_previous_period_with_a_zero_denominator_gives_no_delta(tmp_pat
         assert "too few" in change["text"].lower() and "%" not in change["text"]
     finally:
         runner.close()
+
+
+# ------------------------------------------------------------------- session filters (stage, outcome, scope, normalised)
+def test_session_filters_stage_outcome_scope_and_normalised_role_city(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ADMIN_INTERNAL_IDENTITIES", "tester")
+    url = _url(tmp_path)
+    ids = {
+        "duet": _run_session(url, identity="Aman", exit_reason="duet_handoff",
+                             fields={"location": "main bombay se", "musical_role": "दोनों", "favorite_song": "Kesariya",
+                                     "expectations": "duet jam", "duet_attempted": "true"}),
+        "drop": _run_session(url, identity="Riya", exit_reason="user_disconnected",
+                             fields={"location": "Delhi", "musical_role": "main sirf sunta hoon"}),
+        "ghost": _run_session(url, identity="Zed", exit_reason="abandoned", turns=0),
+        "internal": _run_session(url, identity="Tester", exit_reason="user_disconnected",
+                                 fields={"musical_role": "singer"}),
+    }
+    runner = _admin(url)
+    try:
+        def ids_of(query: str) -> set[str]:
+            return {i["session_id"] for i in json.loads(_call(runner, "GET", f"/api/admin/sessions?{query}").body)["items"]}
+
+        assert ids_of("outcome=handoff") == {ids["duet"]}
+        assert ids["duet"] not in ids_of("outcome=no_handoff") and ids["drop"] in ids_of("outcome=no_handoff")
+        assert ids_of("min_stage=4") == {ids["duet"]}
+        assert ids["duet"] not in ids_of("final_stage=1")
+        assert ids_of("role_norm=both") == {ids["duet"]}            # "दोनों" -> both
+        assert ids_of("role_norm=listener") == {ids["drop"]}
+        assert ids_of("city_norm=Mumbai") == {ids["duet"]}          # "main bombay se" -> Mumbai
+        assert ids_of("scope=real") == {ids["duet"], ids["drop"]}   # ghost and internal are out
+        assert ids_of("call_kind=ghost") == {ids["ghost"]}
+        assert ids_of("role_norm=nonexistent") == set()
+        assert ids_of("days=1") == set(ids.values())
+        rows = {i["session_id"]: i for i in json.loads(_call(runner, "GET", "/api/admin/sessions").body)["items"]}
+        assert rows[ids["duet"]]["role_norm"] == "both" and rows[ids["duet"]]["city_norm"] == "Mumbai"
+        assert rows[ids["ghost"]]["call_kind"] == "ghost" and rows[ids["internal"]]["internal"] == "listed"
+        exported = json.loads(_call(runner, "POST", "/api/admin/export", {"format": "json", "scope": "real"}).body)
+        assert {r["session_id"] for r in exported["rows"]} == {ids["duet"], ids["drop"]}
+    finally:
+        runner.close()

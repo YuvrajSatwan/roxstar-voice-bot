@@ -137,6 +137,9 @@ def handle_admin_request(
                 days = _int(query, "days", 30)
                 scope = "real" if _first(query, "scope") == "real" else "all"
                 return _json(200, runner.run(lambda db: _with(db, lambda s: analytics.metrics(s, days, scope))))
+            if path == "/api/admin/overview":
+                days = _int(query, "days", 30)
+                return _json(200, runner.run(lambda db: _with(db, lambda s: analytics.overview(s, days))))
             if path == "/api/admin/funnel":
                 days = _int(query, "days", 30)
                 return _json(200, runner.run(lambda db: _with(db, lambda s: analytics.funnel(s, days))))

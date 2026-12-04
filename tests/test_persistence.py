@@ -10,6 +10,7 @@ import csv
 import io
 import json
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlalchemy import func, select
@@ -797,5 +798,101 @@ def test_metrics_split_real_valid_calls_from_ghosts_and_internal_users(tmp_path:
         real = json.loads(_call(runner, "GET", "/api/admin/metrics?scope=real").body)
         assert real["scope"] == "real" and real["total_conversations"] == 2 and real["unique_users"] == 2
         assert real["duet_conversion_rate"] == 50.0
+    finally:
+        runner.close()
+
+
+# ------------------------------------------------------------------- overview and period comparison
+def _backdate(url: str, session_id: str, days: float) -> None:
+    """Move one session's start into the past (test database only), so period comparisons can be tested."""
+    async def go() -> None:
+        db = await acquire_database(url)
+        try:
+            async with db.session() as s:
+                sess = await s.get(ConversationSession, session_id)
+                sess.started_at = datetime.now(timezone.utc) - timedelta(days=days)
+                await s.commit()
+        finally:
+            await release_database(db)
+    asyncio.run(go())
+
+
+def _overview(runner: AdminDbRunner, days: int = 7) -> dict:
+    return json.loads(_call(runner, "GET", f"/api/admin/overview?days={days}").body)
+
+
+def test_overview_empty_database_has_zero_denominators_and_no_percentages(tmp_path: Path) -> None:
+    runner = _admin(_url(tmp_path))
+    try:
+        o = _overview(runner)
+        assert o["hero"]["valid_calls"] == 0 and o["hero"]["pct"] is None and o["hero"]["delta_pts"] is None
+        assert o["stages"][0]["calls"] == 0 and o["daily"] == []
+        assert [i["id"] for i in o["insights"]] == ["no_valid_calls"]
+    finally:
+        runner.close()
+
+
+def test_overview_tiny_samples_say_too_few_instead_of_a_percentage(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    _run_session(url, identity="A1", exit_reason="duet_handoff")
+    _run_session(url, identity="A2", exit_reason="user_disconnected")
+    _run_session(url, identity="A3", exit_reason="user_disconnected")
+    runner = _admin(url)
+    try:
+        o = _overview(runner)
+        assert o["hero"]["valid_calls"] == 3 and o["hero"]["reliable"] is False
+        assert o["hero"]["comparable"] is False and o["hero"]["delta_pts"] is None
+        text = " ".join(i["text"] for i in o["insights"])
+        assert "too few" in text.lower() and "%" not in text
+        assert all(row["drop_off_pct"] is None for row in o["stages"])
+    finally:
+        runner.close()
+
+
+def test_overview_compares_with_an_earlier_period_and_keeps_excluded_calls_separate(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ADMIN_INTERNAL_IDENTITIES", "tester")
+    url = _url(tmp_path)
+    # Current 7 days: 12 real valid calls, 6 handoffs (50%). Previous 7 days: 12 real valid calls, 3 handoffs (25%).
+    for i in range(12):
+        _run_session(url, identity=f"cur{i}", exit_reason="duet_handoff" if i < 6 else "user_disconnected")
+    for i in range(12):
+        sid = _run_session(url, identity=f"old{i}", exit_reason="duet_handoff" if i < 3 else "user_disconnected")
+        _backdate(url, sid, days=9)
+    _run_session(url, identity="ghost1", exit_reason="abandoned", turns=0)
+    _run_session(url, identity="Tester", exit_reason="duet_handoff")
+    runner = _admin(url)
+    try:
+        o = _overview(runner, days=7)
+        h = o["hero"]
+        assert (h["handoffs"], h["valid_calls"], h["pct"]) == (6, 12, 50.0)
+        assert (h["previous"]["handoffs"], h["previous"]["valid_calls"], h["previous"]["pct"]) == (3, 12, 25.0)
+        assert h["comparable"] is True and h["delta_pts"] == 25.0 and h["reliable"] is True
+        assert o["excluded"]["ghost"] == 1 and o["excluded"]["internal"] == 1  # visible, but never in a denominator
+        assert o["call_quality"]["real_valid"] == 12
+        assert sum(row["calls"] for row in o["stage_exit"]) == 12
+        assert sum(row["by_exit"]["duet_handoff"] for row in o["stage_exit"]) == 6
+        assert o["stages"][-1]["calls"] == 6 and sum(d["valid_calls"] for d in o["daily"]) == 12
+        change = next(i for i in o["insights"] if i["id"] == "period_change")
+        assert "up 25.0 points" in change["text"] and "25.0%" in change["text"]
+        assert any(i["id"] == "ghost_calls" for i in o["insights"])
+        # the old endpoints keep their shape and see the previous period too
+        m = json.loads(_call(runner, "GET", "/api/admin/metrics?days=7").body)
+        assert m["handoff_conversion"]["previous"]["valid_calls"] == 12 and m["handoff_conversion"]["delta_pts"] == 25.0
+        assert "stages" in json.loads(_call(runner, "GET", "/api/admin/funnel?days=7").body)
+    finally:
+        runner.close()
+
+
+def test_overview_previous_period_with_a_zero_denominator_gives_no_delta(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    for i in range(12):
+        _run_session(url, identity=f"n{i}", exit_reason="duet_handoff" if i % 2 else "user_disconnected")
+    runner = _admin(url)
+    try:
+        o = _overview(runner)
+        assert o["hero"]["valid_calls"] == 12 and o["hero"]["previous"]["valid_calls"] == 0
+        assert o["hero"]["delta_pts"] is None and o["hero"]["comparable"] is False
+        change = next(i for i in o["insights"] if i["id"] == "period_change")
+        assert "too few" in change["text"].lower() and "%" not in change["text"]
     finally:
         runner.close()

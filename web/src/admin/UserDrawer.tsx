@@ -1,17 +1,11 @@
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { adminApi, type UserDetail } from './api';
+import { EXIT_LABELS } from './constants';
 
 const fmtDate = (iso: string | null) => (iso ? new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '–');
 const fmtDuration = (s: number | null) => (s === null ? '–' : s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${Math.round(s)}s`);
 
-const EXIT_LABELS: Record<string, string> = {
-  duet_handoff: 'Duet handoff',
-  solo_handoff: 'Solo handoff',
-  two_decline_exit: '2-decline exit',
-  user_disconnected: 'User disconnected',
-  abandoned: 'Abandoned',
-};
 
 export function ProfileGrid({ user }: { user: UserDetail['user'] }) {
   const rows: [string, string][] = [

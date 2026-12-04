@@ -11,17 +11,11 @@ import {
   type SessionRow,
   type UsersData,
 } from './api';
+import { EXIT_LABELS } from './constants';
 import { SessionReplay } from './SessionReplay';
 import { UserDrawer } from './UserDrawer';
 import './admin.css';
 
-const EXIT_LABELS: Record<string, string> = {
-  duet_handoff: 'Duet handoff',
-  solo_handoff: 'Solo handoff',
-  two_decline_exit: '2-decline exit',
-  user_disconnected: 'User disconnected',
-  abandoned: 'Abandoned',
-};
 
 const fmtDuration = (s: number | null) => (s === null ? '–' : s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${Math.round(s)}s`);
 const fmtMs = (v: number | null) => (v === null ? '–' : v >= 1000 ? `${(v / 1000).toFixed(1)}s` : `${Math.round(v)}ms`);

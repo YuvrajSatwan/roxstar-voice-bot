@@ -1,19 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Flag, Trash2, X, Zap } from 'lucide-react';
 import { adminApi, type MessageRow, type SessionDetail } from './api';
+import { REASON_LABELS } from './constants';
 import { ProfileGrid } from './UserDrawer';
 
-const REASON_LABELS: Record<string, string> = {
-  latency_spike: 'Latency spike',
-  hallucination: 'Hallucination',
-  persona_break: 'Persona break',
-  missed_turn: 'Missed turn',
-  too_long: 'Simran spoke too long',
-  interrupted: 'User interrupted',
-  repeated_turn: 'Repeated line',
-  interview_phrase: 'Interview-style phrase',
-  other: 'Other',
-};
 
 function latencyClass(ms: number | null): string {
   if (ms === null) return '';

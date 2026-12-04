@@ -374,6 +374,129 @@ async def funnel(s: AsyncSession, days: int = 30) -> dict[str, Any]:
     return {"window_days": days, "total": total, "stages": stages, "daily": series}
 
 
+# ------------------------------------------------------------- overview
+MIN_CALLS_TO_COMPARE = 10   # below this many valid calls a percentage or a period delta is noise, so we say so
+STAGE_LABELS = {1: "Phase 1: Name and city", 2: "Phase 2: Music", 3: "Phase 3: Roxstar and coins",
+                4: "Phase 4: Duet pitch"}
+
+
+def _enough(n: int) -> bool:
+    return n >= MIN_CALLS_TO_COMPARE
+
+
+def build_insights(*, hero: dict[str, Any], quality: dict[str, int], stage_exit: list[dict[str, Any]],
+                   pitch: dict[str, int]) -> list[dict[str, Any]]:
+    """Plain-language findings computed from the numbers only. Never shows a percentage on a tiny sample."""
+    out: list[dict[str, Any]] = []
+    n = hero["valid_calls"]
+    cur, prev = hero, hero["previous"]
+    if quality["total"]:
+        dead = quality["ghost"] + quality["unclosed"]
+        if dead:
+            out.append({"id": "ghost_calls", "kind": "data_quality", "n": quality["total"],
+                        "text": f"{dead} of {quality['total']} calls were ghost or unclosed (nobody spoke, or the call "
+                                "never ended cleanly). They are excluded from conversion."})
+        if quality["internal"]:
+            out.append({"id": "internal_calls", "kind": "data_quality", "n": quality["total"],
+                        "text": f"{quality['internal']} calls from internal or test users are excluded."})
+    if n == 0:
+        out.append({"id": "no_valid_calls", "kind": "funnel", "n": 0, "text": "No valid calls from real users in this window yet."})
+        return out
+    if not _enough(n):
+        out.append({"id": "too_few", "kind": "funnel", "n": n,
+                    "text": f"Only {n} valid {'call' if n == 1 else 'calls'} from real users: too few to say where people leave."})
+    else:
+        leak = max(stage_exit, key=lambda r: r["not_handed_off"])
+        if leak["not_handed_off"]:
+            out.append({"id": "biggest_leak", "kind": "funnel", "n": n, "stage": leak["stage"],
+                        "text": f"The biggest leak: {leak['not_handed_off']} of {n} valid calls "
+                                f"({_pct(leak['not_handed_off'], n)}%) ended in {STAGE_LABELS[leak['stage']]}."})
+    if _enough(pitch["reached"]):
+        out.append({"id": "pitch_conversion", "kind": "funnel", "n": pitch["reached"],
+                    "text": f"{pitch['handoffs']} of {pitch['reached']} calls that reached the duet pitch "
+                            f"({_pct(pitch['handoffs'], pitch['reached'])}%) went on to a handoff."})
+    elif pitch["reached"]:
+        out.append({"id": "pitch_conversion", "kind": "funnel", "n": pitch["reached"],
+                    "text": f"Only {pitch['reached']} calls reached the duet pitch: too few to rate the pitch."})
+    if _enough(cur["valid_calls"]) and _enough(prev["valid_calls"]):
+        d = round(cur["pct"] - prev["pct"], 1)
+        word = "up" if d > 0 else "down" if d < 0 else "flat"
+        out.append({"id": "period_change", "kind": "trend", "n": n,
+                    "text": f"Handoff conversion is {cur['pct']}% ({cur['handoffs']} of {n}), {word}"
+                            f"{'' if d == 0 else f' {abs(d)} points'} from {prev['pct']}% in the previous period."})
+    else:
+        out.append({"id": "period_change", "kind": "trend", "n": n,
+                    "text": "Too few calls in one of the two periods to compare them."})
+    return out
+
+
+async def overview(s: AsyncSession, days: int = 30) -> dict[str, Any]:
+    """One payload for the Health and Funnel views. Additive: ``metrics`` and ``funnel`` are unchanged.
+
+    Everything about conversion uses real, valid calls only. Ghost, unclosed, live and internal calls are
+    reported in ``excluded`` so they are visible but never sit in a denominator.
+    """
+    days = max(1, days)
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=days)
+    facts = await _call_facts(s, since, None, now)
+    prev_facts = await _call_facts(s, since - timedelta(days=days), since, now)
+    base = [f for f in facts if f.is_real_valid]
+    quality = call_quality_counts(facts)
+
+    hero = conversion_summary(facts)
+    hero["previous"] = conversion_summary(prev_facts)
+    hero["reliable"] = _enough(hero["valid_calls"])
+    hero["comparable"] = _enough(hero["valid_calls"]) and _enough(hero["previous"]["valid_calls"])
+    hero["delta_pts"] = round(hero["pct"] - hero["previous"]["pct"], 1) if hero["comparable"] else None
+    if not hero["valid_calls"]:
+        hero["pct"] = None
+
+    reasons = list(EXIT_REASONS) + sorted({f.exit_reason for f in base if f.exit_reason and f.exit_reason not in EXIT_REASONS})
+    stage_exit = []
+    for stage in (1, 2, 3, 4):
+        at = [f for f in base if min(max(f.final_stage or 1, 1), 4) == stage]
+        counts = Counter(f.exit_reason for f in at)
+        stage_exit.append({"stage": stage, "label": STAGE_LABELS[stage], "calls": len(at),
+                           "by_exit": {r: counts.get(r, 0) for r in reasons},
+                           "not_handed_off": sum(1 for f in at if f.exit_reason not in HANDOFF_REASONS)})
+
+    stages, prev_n = [], len(base)
+    for i in (1, 2, 3, 4):
+        reached = sum(1 for f in base if (f.final_stage or 1) >= i)
+        stages.append({"stage": i, "label": STAGE_LABELS[i], "calls": reached,
+                       "drop_off_pct": _pct(prev_n - reached, prev_n) if i > 1 and _enough(len(base)) else None})
+        prev_n = reached
+    reached_pitch = stages[3]["calls"]
+    handoffs = hero["handoffs"]
+    stages.append({"stage": 5, "label": "Handoff to duet or solo", "calls": handoffs,
+                   "drop_off_pct": _pct(reached_pitch - handoffs, reached_pitch) if _enough(reached_pitch) else None})
+
+    excluded = {"ghost": quality["ghost"], "unclosed": quality["unclosed"], "in_progress": quality["in_progress"],
+                "internal": sum(1 for f in facts if f.kind == "valid" and f.internal is not None)}
+    daily: dict[str, dict[str, Any]] = {}
+    for f in base:
+        day = f.started_at.date().isoformat() if f.started_at else ""
+        b = daily.setdefault(day, {"date": day, "valid_calls": 0, "handoffs": 0, "reached_pitch_no_handoff": 0,
+                                   "left_earlier": 0})
+        b["valid_calls"] += 1
+        if f.exit_reason in HANDOFF_REASONS:
+            b["handoffs"] += 1
+        elif (f.final_stage or 1) >= 4:
+            b["reached_pitch_no_handoff"] += 1
+        else:
+            b["left_earlier"] += 1
+
+    pitch = {"reached": reached_pitch, "handoffs": handoffs}
+    return {
+        "window_days": days, "min_calls_to_compare": MIN_CALLS_TO_COMPARE,
+        "hero": hero, "call_quality": quality, "excluded": excluded,
+        "stages": stages, "stage_exit": stage_exit, "exit_columns": reasons,
+        "daily": [daily[d] for d in sorted(daily)],
+        "insights": build_insights(hero=hero, quality=quality, stage_exit=stage_exit, pitch=pitch),
+    }
+
+
 # ------------------------------------------------------------- sessions
 async def list_sessions(s: AsyncSession, *, page: int = 1, page_size: int = 25, **filters: Any) -> dict[str, Any]:
     page, page_size = max(1, page), min(max(1, page_size), 200)

@@ -270,6 +270,9 @@ class StsTokenHandler(BaseHTTPRequestHandler):
         if self.path not in ("/token", "/rooms"):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Endpoint not found"})
             return
+        if self.settings.dashboard_only:
+            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "This server only hosts the dashboard."})
+            return
 
         try:
             body = self._read_json()

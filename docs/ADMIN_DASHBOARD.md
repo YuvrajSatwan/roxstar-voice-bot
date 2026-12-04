@@ -89,6 +89,14 @@ State (tab, time window, filters, open call or user) is kept in the URL, so any 
 * **Internal user:** listed in `ADMIN_INTERNAL_IDENTITIES`, or 5+ sessions, unless listed with `!`.
 * **Cleaned values** ([`db/normalize.py`](../db/normalize.py)) are computed when read and never stored: Roman and Devanagari aliases map to one value ("दोनों" and "both" are `both`; "bombay" is Mumbai), and sentences, questions back to Simran, refusals, greetings, keyboard mash, masked text, and states or countries in a city field are marked unusable. A value that looks real but is not in our lists is `unverified` and is shown, but not counted as valid. The word lists are finite: expect misses on unusual spellings.
 
+## 5c. Running only the dashboard (no bot) on a small host
+
+Set `STS_DASHBOARD_ONLY=true` on a service and it starts only the token server, which serves the `/admin` page and `/api/admin/*`. The bot worker is not launched and LiveKit and Gemini keys are not required. A local measurement of the whole process tree was about 108 MB (the full stack is roughly 300 MB before any call), so it fits comfortably on a 512 MB instance.
+
+* Set `DATABASE_URL` to the same database the bot writes to, and set `ADMIN_API_KEY` (without a key the admin API only answers requests from the same machine, so it would refuse everything behind Render's proxy).
+* `POST /token` and `POST /rooms` answer `503 This server only hosts the dashboard`; `/health` and the dashboard work as usual.
+* The bot must run somewhere else (another service or host). It only needs to write to the same database. Leave `STS_DASHBOARD_ONLY` unset (the default) to run the bot and dashboard together as before.
+
 ## 6. Tests
 
 ```bash

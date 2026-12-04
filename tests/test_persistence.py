@@ -1153,3 +1153,53 @@ def test_token_server_does_not_load_the_database_stack_until_admin_is_used() -> 
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
                          cwd=str(Path(__file__).resolve().parent))
     assert "lazy-ok" in out.stdout, out.stdout + out.stderr
+
+
+# ------------------------------------------------------------------------ dashboard-only deployment
+def test_dashboard_only_settings_need_no_keys_but_normal_mode_still_does(monkeypatch) -> None:
+    import pytest
+    from sts_lab import config
+    monkeypatch.setattr(config, "load_dotenv", lambda *a, **k: None)   # never read a real .env in tests
+    for name in ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "GEMINI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("STS_DASHBOARD_ONLY", raising=False)
+    with pytest.raises(ValueError):                        # default behaviour is unchanged
+        config.StsSettings.load()
+    monkeypatch.setenv("STS_DASHBOARD_ONLY", "true")
+    s = config.StsSettings.load()
+    assert s.dashboard_only is True and s.livekit_url == "" and s.gemini_api_key == ""
+    monkeypatch.setenv("LIVEKIT_URL", "wss://example.invalid")
+    monkeypatch.setenv("STS_DASHBOARD_ONLY", "0")
+    with pytest.raises(ValueError):                        # "0" does not switch it on
+        config.StsSettings.load()
+
+
+def test_dashboard_only_server_serves_admin_and_refuses_calls() -> None:
+    import subprocess
+    import sys
+    code = (
+        "import json, os, sys, threading, urllib.request, urllib.error, tempfile\n"
+        "os.environ.update(STS_DASHBOARD_ONLY='1', ADMIN_API_KEY='k', DATABASE_URL='sqlite+aiosqlite:///' + "
+        "os.path.join(tempfile.mkdtemp(), 'd.db').replace(os.sep, '/'))\n"
+        "for n in ('LIVEKIT_URL','LIVEKIT_API_KEY','LIVEKIT_API_SECRET','GEMINI_API_KEY'): os.environ.pop(n, None)\n"
+        "import sts_lab.config as c\n"
+        "c.load_dotenv = lambda *a, **k: None\n"
+        "import sts_lab.token_server as ts\n"
+        "ts.StsTokenHandler.settings = c.StsSettings.load()\n"
+        "from http.server import ThreadingHTTPServer\n"
+        "srv = ThreadingHTTPServer(('127.0.0.1', 0), ts.StsTokenHandler); port = srv.server_address[1]\n"
+        "threading.Thread(target=srv.serve_forever, daemon=True).start()\n"
+        "base = f'http://127.0.0.1:{port}'\n"
+        "def call(path, data=None, key=None):\n"
+        "    req = urllib.request.Request(base + path, data=data, headers={'Content-Type': 'application/json', **({'X-Admin-Key': key} if key else {})})\n"
+        "    try:\n"
+        "        r = urllib.request.urlopen(req, timeout=30); return r.status, r.read()\n"
+        "    except urllib.error.HTTPError as e: return e.code, e.read()\n"
+        "assert call('/health')[0] == 200\n"
+        "assert call('/api/admin/overview')[0] == 401\n"
+        "st, body = call('/api/admin/overview?days=7', key='k'); assert st == 200 and json.loads(body)['hero']['valid_calls'] == 0, (st, body)\n"
+        "assert call('/token', b'{}')[0] == 503\n"
+        "print('dash-ok')\n")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=90,
+                         cwd=str(Path(__file__).resolve().parent))
+    assert "dash-ok" in out.stdout, out.stdout + out.stderr

@@ -76,9 +76,14 @@ def main() -> None:
             env=env,
         )
 
+    dashboard_only = os.getenv("STS_DASHBOARD_ONLY", "").strip().lower() in ("1", "true", "yes")
     token_proc = start_token_server()
     time.sleep(1.0)
-    worker_proc = start_worker()
+    worker_proc = None
+    if dashboard_only:
+        print("[Supervisor] STS_DASHBOARD_ONLY is set: running the dashboard server only (no bot worker).")
+    else:
+        worker_proc = start_worker()
 
     try:
         while True:
@@ -89,7 +94,7 @@ def main() -> None:
                 time.sleep(2.0)
                 token_proc = start_token_server()
 
-            if worker_proc.poll() is not None:
+            if worker_proc is not None and worker_proc.poll() is not None:
                 code = worker_proc.returncode
                 print(f"[Supervisor] STS Worker exited with code {code}. Restarting in 2s...")
                 time.sleep(2.0)
@@ -98,6 +103,8 @@ def main() -> None:
         print("\nShutting down STS Lab...")
     finally:
         for p in (worker_proc, token_proc):
+            if p is None:
+                continue
             try:
                 p.terminate()
             except Exception:

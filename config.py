@@ -26,6 +26,8 @@ class StsSettings:
     voice: str = STS_VOICE
     port: int = STS_PORT
     host: str = STS_HOST
+    # True when this server only hosts the /admin dashboard (no bot, no calls): LiveKit and Gemini keys are optional.
+    dashboard_only: bool = False
 
     @classmethod
     def load(cls) -> StsSettings:
@@ -34,12 +36,15 @@ class StsSettings:
         key = os.getenv("LIVEKIT_API_KEY", "").strip()
         secret = os.getenv("LIVEKIT_API_SECRET", "").strip()
         gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+        dashboard_only = os.getenv("STS_DASHBOARD_ONLY", "").strip().lower() in ("1", "true", "yes")
 
-        if not url:
+        if dashboard_only:
+            pass  # keys are not needed to serve the dashboard
+        elif not url:
             raise ValueError("LIVEKIT_URL is missing in environment.")
-        if not key or not secret:
+        elif not key or not secret:
             raise ValueError("LIVEKIT_API_KEY or LIVEKIT_API_SECRET is missing.")
-        if not gemini_key:
+        elif not gemini_key:
             raise ValueError("GEMINI_API_KEY is missing for Gemini 3.8 Live Speech-to-Speech.")
 
         return cls(
@@ -52,4 +57,5 @@ class StsSettings:
             voice=os.getenv("STS_VOICE", STS_VOICE).strip(),
             port=int(os.getenv("PORT", os.getenv("STS_PORT", str(STS_PORT)))),
             host=os.getenv("STS_HOST", STS_HOST).strip(),
+            dashboard_only=dashboard_only,
         )

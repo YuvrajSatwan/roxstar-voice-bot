@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Fixed: Render out-of-memory crash loop (2026-12-04)
 - Render reported `Ran out of memory (used over 512MB)` on the free plan right after a fresh build. A rebuild with open version ranges had pulled livekit-agents 1.9.1 / rtc 1.2.1; [`requirements.txt`](requirements.txt) now pins `livekit==1.2.0`, `livekit-agents==1.8.11`, `livekit-plugins-google==1.8.11` (the 2026-12-01 working versions).
 - [`token_server.py`](token_server.py) loads the admin API (SQLAlchemy, asyncpg, about 28 MB) on the first `/api/admin` request instead of at import; the idle token server went from about 83 MB to 58 MB in a local measurement. [`run_sts.py`](run_sts.py) sets `MALLOC_ARENA_MAX=2` for both child processes unless the environment already sets it.
+- New `STS_DASHBOARD_ONLY=true` switch ([`config.py`](config.py), [`run_sts.py`](run_sts.py), [`token_server.py`](token_server.py)): runs only the dashboard server, with no bot worker and no LiveKit or Gemini keys. Off by default, so existing deployments are unchanged. Local run of the full supervisor from a copy without `.env`: dashboard and admin API worked, `/token` answered 503, about 108 MB for all processes. 129 tests pass (2 new).
 - Not verified on Render's Linux instance. If the service still exceeds 512 MB, the remaining fix is a larger instance. 127 tests pass (1 new).
 
 ## [Unreleased] - 2026-11-11

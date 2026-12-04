@@ -1,9 +1,12 @@
 # STS Lab: Gemini 3.8 Live Speech-to-Speech Architecture
 # Python 3.11+ dependencies
 
-livekit>=1.1.18
-livekit-agents>=1.8.2,<2.0
-livekit-plugins-google>=1.8.2,<2.0
+# Pinned to the versions the last working Render deploy ran (2026-12-01). A fresh build with open ranges
+# pulled livekit-agents 1.9.1 / rtc 1.2.1 on 2026-12-04, right before the service began failing. Upgrade on purpose,
+# test it, and change these three together.
+livekit==1.2.0
+livekit-agents==1.8.11
+livekit-plugins-google==1.8.11
 google-genai>=2.24.0,<3.0.0
 python-dotenv>=1.0.0,<2.0.0
 

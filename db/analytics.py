@@ -17,7 +17,7 @@ from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, NamedTuple
 
-from sqlalchemy import case, false, func, or_, select
+from sqlalchemy import and_, case, false, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import conversation_rules as rules
@@ -69,6 +69,26 @@ def extraction(turns: list[tuple[str, str, Any]]) -> dict[str, Any]:
         "rate": round(100 * len(captured) / len(asked)) if asked else None,
     }
 HANDOFF_REASONS = ("duet_handoff", "solo_handoff")
+
+# "ye bataiye" is normal for Simran. Older rows still carry the automatic "interview_phrase" flag, so it is hidden when
+# read (rows are not edited). A reviewer who flags a turn with that reason by hand is still counted: only the
+# automatic note starts with "Auto:".
+_AUTO_NOTE = "Auto:"
+
+
+def is_active_flag(flagged: bool | None, tag: str | None, note: str | None) -> bool:
+    """True for a flag that should be shown and counted."""
+    if not flagged:
+        return False
+    return not (tag == "interview_phrase" and (note or "").startswith(_AUTO_NOTE))
+
+
+def _active_flag_sql():
+    """SQL form of :func:`is_active_flag` on the messages table."""
+    return and_(
+        Message.flagged_issue.is_(True),
+        or_(Message.admin_tag.is_(None), Message.admin_tag != "interview_phrase", Message.flag_note.is_(None),
+            not_(Message.flag_note.like(f"{_AUTO_NOTE}%"))))
 
 
 def percentile(values: list[float], pct: float) -> float | None:
@@ -316,7 +336,7 @@ def _apply_session_filters(stmt, f: dict[str, Any]):
         stmt = stmt.where(or_(User.name.ilike(like, escape="\\"), User.identity.ilike(like, escape="\\"),
                               ConversationSession.room_name.ilike(like, escape="\\")))
     if f.get("flagged"):
-        flagged = select(Message.session_id).where(Message.flagged_issue.is_(True)).distinct()
+        flagged = select(Message.session_id).where(_active_flag_sql()).distinct()
         stmt = stmt.where(ConversationSession.id.in_(flagged))
     return stmt
 
@@ -346,7 +366,7 @@ async def metrics(s: AsyncSession, days: int = 30, scope: str = "all") -> dict[s
     )).all() if sid in keep]
     flagged = sum(1 for (sid,) in (await s.execute(
         select(Message.session_id).join(ConversationSession, Message.session_id == ConversationSession.id)
-        .where(ConversationSession.started_at >= since, Message.flagged_issue.is_(True)))).all() if sid in keep)
+        .where(ConversationSession.started_at >= since, _active_flag_sql()))).all() if sid in keep)
     user_ids = {r.user_id for r in rows if r.user_id}
     users = (await s.execute(select(User).where(User.id.in_(user_ids)))).scalars().all() if user_ids else []
     avg_complete = round(sum(completeness(u) for u in users) / len(users)) if users else None
@@ -665,14 +685,15 @@ async def quality(s: AsyncSession, days: int = 30) -> dict[str, Any]:
     rows = [r for r in (await s.execute(
         select(Message.session_id, Message.id, Message.turn_index, Message.speaker, Message.transcript,
                Message.ttft_ms, Message.tokens_per_second, Message.audio_duration_seconds, Message.flagged_issue,
-               Message.admin_tag)
+               Message.admin_tag, Message.flag_note)
         .join(ConversationSession, Message.session_id == ConversationSession.id)
         .where(ConversationSession.started_at >= since).order_by(Message.session_id, Message.turn_index))).all()
         if r.session_id in keep]
     simran = [r for r in rows if r.speaker == "Simran"]
 
-    flags = Counter(r.admin_tag or "other" for r in rows if r.flagged_issue)
-    flagged_sessions = {r.session_id for r in rows if r.flagged_issue}
+    active = [r for r in rows if is_active_flag(r.flagged_issue, r.admin_tag, r.flag_note)]
+    flags = Counter(r.admin_tag or "other" for r in active)
+    flagged_sessions = {r.session_id for r in active}
     phrases: dict[str, dict[str, Any]] = {}
     for r in simran:
         key = _phrase_key(r.transcript)
@@ -683,7 +704,6 @@ async def quality(s: AsyncSession, days: int = 30) -> dict[str, Any]:
         if r.session_id not in b["sessions"]:
             b["sessions"].append(r.session_id)
     repeated = sorted((b for b in phrases.values() if b["turns"] >= 2), key=lambda b: -b["turns"])[:10]
-    interview = Counter(_phrase_key(r.transcript) for r in simran if rules.INTERVIEW_PHRASE.search(r.transcript or ""))
 
     counts = [_words(r.transcript) for r in simran]
     over = sum(1 for c in counts if c > WORD_LIMIT)
@@ -704,7 +724,6 @@ async def quality(s: AsyncSession, days: int = 30) -> dict[str, Any]:
                   "by_reason": [{"reason": k, "count": v} for k, v in flags.most_common()]},
         "repeated_lines": [{"text": b["text"][:240], "turns": b["turns"], "calls": len(b["sessions"]),
                             "session_ids": b["sessions"][:3]} for b in repeated],
-        "interview_phrases": [{"text": k[:200], "count": v} for k, v in interview.most_common(5)],
         "length": {"words_p50": percentile(counts, 50), "words_p95": percentile(counts, 95),
                    "over_limit_turns": over, "over_limit_pct": pct_of(over)},
         "questions": {"turns_with_question": sum(1 for c in q_counts if c >= 1),
@@ -739,7 +758,7 @@ async def list_sessions(s: AsyncSession, *, page: int = 1, page_size: int = 25, 
     flagged_ids: set[str] = set()
     if ids:
         flagged_ids = {sid for (sid,) in (await s.execute(
-            select(Message.session_id).where(Message.session_id.in_(ids), Message.flagged_issue.is_(True)).distinct()
+            select(Message.session_id).where(Message.session_id.in_(ids), _active_flag_sql()).distinct()
         )).all()}
     turns_by_session: dict[str, list[tuple[str, str, Any]]] = {}
     if ids:
@@ -770,6 +789,14 @@ async def list_sessions(s: AsyncSession, *, page: int = 1, page_size: int = 25, 
                  has_flagged_turns=sess.id in flagged_ids)
         items.append(d)
     return {"page": page, "page_size": page_size, "total": total, "items": items}
+
+
+def _visible_message(m: Message) -> dict[str, Any]:
+    """Message dict as shown to reviewers: a hidden automatic flag is presented as unflagged."""
+    d = m.to_dict()
+    if d["flagged_issue"] and not is_active_flag(True, m.admin_tag, m.flag_note):
+        d.update(flagged_issue=False, admin_tag=None, flag_note=None)
+    return d
 
 
 def _call_story(kind: str, exit_reason: str | None, stage: int, duration: float | None, user_turns: int,
@@ -822,12 +849,13 @@ async def get_session(s: AsyncSession, session_id: str) -> dict[str, Any] | None
     summary = {
         "call_kind": kind, "internal": internal_reason, "final_stage": sess.final_stage, "user_turns": user_turns,
         "simran_turns": len(msgs) - user_turns, "missed": ex["missed"],
-        "flagged_turns": [{"id": m.id, "turn_index": m.turn_index, "reason": m.admin_tag} for m in msgs if m.flagged_issue],
+        "flagged_turns": [{"id": m.id, "turn_index": m.turn_index, "reason": m.admin_tag} for m in msgs
+                          if is_active_flag(m.flagged_issue, m.admin_tag, m.flag_note)],
         "last_simran_line": last("Simran"), "last_user_line": last("User"),
         "story": _call_story(kind, sess.exit_reason, sess.final_stage or 1, sess.duration_seconds, user_turns, ex["missed"]),
     }
     return {"session": sess.to_dict(), "user": await _user_row(s, user) if user else None,
-            "messages": [m.to_dict() for m in msgs], "extraction": ex, "summary": summary,
+            "messages": [_visible_message(m) for m in msgs], "extraction": ex, "summary": summary,
             "neighbors": {"older": older, "newer": newer}}
 
 
@@ -928,7 +956,7 @@ async def get_user(s: AsyncSession, user_id: str) -> dict[str, Any] | None:
         .order_by(ConversationSession.started_at.desc()))).scalars().all()
     flagged = {sid for (sid,) in (await s.execute(
         select(Message.session_id).where(Message.session_id.in_([x.id for x in sessions] or [""]),
-                                         Message.flagged_issue.is_(True)).distinct())).all()}
+                                         _active_flag_sql()).distinct())).all()}
     rows = []
     for x in sessions:
         d = x.to_dict()
@@ -960,7 +988,7 @@ async def export_rows(s: AsyncSession, *, limit: int = 20000, **filters: Any) ->
             .outerjoin(User, ConversationSession.user_id == User.id))
     stmt = _apply_session_filters(stmt, filters)
     if filters.get("flagged_only"):
-        stmt = stmt.where(Message.flagged_issue.is_(True))
+        stmt = stmt.where(_active_flag_sql())
     stmt = stmt.order_by(ConversationSession.started_at, Message.turn_index).limit(max(1, min(limit, 100000)))
     out = []
     for m, sess, user in (await s.execute(stmt)).all():
@@ -972,8 +1000,8 @@ async def export_rows(s: AsyncSession, *, limit: int = 20000, **filters: Any) ->
             "turn_index": m.turn_index, "speaker": m.speaker, "transcript": m.transcript, "timestamp": iso(m.timestamp),
             "ttft_ms": m.ttft_ms, "tokens_per_second": m.tokens_per_second,
             "audio_duration_seconds": m.audio_duration_seconds,
-            "profile_fields_captured": m.profile_fields_captured or {}, "flagged_issue": m.flagged_issue,
-            "admin_tag": m.admin_tag, "flag_note": m.flag_note,
+            "profile_fields_captured": m.profile_fields_captured or {},
+            **{k: v for k, v in _visible_message(m).items() if k in ("flagged_issue", "admin_tag", "flag_note")},
         })
     return out
 

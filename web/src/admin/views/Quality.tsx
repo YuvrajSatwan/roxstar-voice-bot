@@ -55,7 +55,7 @@ export function Quality({ days, refreshKey, onOpenSession }: { days: number; ref
             </ul>
           )}
           <p className="muted small">
-            {q.flags.total} flagged turns across {q.flags.sessions} calls. Automatic flags (repeated line, interview-style phrase) and reviewer flags are counted together.
+            {q.flags.total} flagged turns across {q.flags.sessions} calls. The automatic flag (a line repeated word for word) and reviewer flags are counted together.
           </p>
         </section>
 
@@ -81,18 +81,6 @@ export function Quality({ days, refreshKey, onOpenSession }: { days: number; ref
                 </li>
               ))}
             </ul>
-          )}
-          {q.interview_phrases.length > 0 && (
-            <>
-              <h4 className="subhead">Interview-style lead-ins ("ye bataiye")</h4>
-              <ul className="lines">
-                {q.interview_phrases.map((p) => (
-                  <li key={p.text}>
-                    <q>{p.text}</q> <span className="muted">×{p.count}</span>
-                  </li>
-                ))}
-              </ul>
-            </>
           )}
         </section>
       </div>

@@ -330,7 +330,6 @@ export interface QualityData {
   word_limit: number;
   flags: { total: number; sessions: number; by_reason: { reason: string; count: number }[] };
   repeated_lines: { text: string; turns: number; calls: number; session_ids: string[] }[];
-  interview_phrases: { text: string; count: number }[];
   length: { words_p50: number | null; words_p95: number | null; over_limit_turns: number; over_limit_pct: number | null };
   questions: { turns_with_question: number; turns_with_question_pct: number | null; turns_with_2plus: number; turns_with_2plus_pct: number | null };
   speed: {

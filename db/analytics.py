@@ -925,6 +925,11 @@ def _user_dict(u: User, count: int, last: datetime | None) -> dict[str, Any]:
     d = u.to_dict()
     d.update(session_count=count, last_session_at=iso(last), completeness=completeness(u),
              visitor=u.identity.split("~", 1)[1] if "~" in u.identity else None)
+    # Read-only display aid: cleaned view of the stored answers; the stored values above are left as they are.
+    verdicts = norm.normalize_user(d)
+    d["clean"] = {f: {"value": v["value"], "status": v["status"]} for f, v in verdicts.items()
+                  if f in ("name", "location", "occupation", "musical_role", "music_taste", "referral_source")}
+    d["valid_completeness"] = norm.valid_completeness(d, PROFILE_FIELDS)
     return d
 
 

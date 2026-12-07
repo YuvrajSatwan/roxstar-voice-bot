@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import threading
+import time
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
@@ -54,6 +55,7 @@ class AdminDbRunner:
         self._thread: threading.Thread | None = None
         self._db: Database | None = None
         self._lock = threading.Lock()
+        self.cache: dict[Any, tuple[float, AdminResponse]] = {}  # read results kept for _CACHE_SECONDS
 
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
         with self._lock:
@@ -113,16 +115,16 @@ def check_admin_key(provided: str | None, expected: str | None = None) -> bool:
 
 _LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"}
 
+# Admin reads are slow when the database is far away (every query pays a network round trip), so a result is reused
+# for a short time. Any admin write clears it, and ``?fresh=1`` (the dashboard's Refresh button) skips it.
+# Set ADMIN_CACHE_SECONDS=0 to turn it off.
+_CACHE_SECONDS = float(os.getenv("ADMIN_CACHE_SECONDS", "60") or 0)
+_CACHE_MAX_ENTRIES = 200
+_NOT_CACHED = {"/api/admin/auth-mode", "/api/admin/flag-reasons"}
 
-def handle_admin_request(
-    method: str, raw_path: str, body: dict[str, Any] | None, admin_key: str | None, runner: AdminDbRunner,
-    expected_key: str | None = None, client_ip: str | None = "127.0.0.1",
-) -> AdminResponse:
-    parsed = urlparse(raw_path)
-    path = parsed.path.rstrip("/")
-    query = parse_qs(parsed.query)
-    body = body or {}
 
+def _auth_denied(path: str, admin_key: str | None, expected_key: str | None, client_ip: str | None) -> AdminResponse | None:
+    """The 401/403 response for a caller that may not use the admin API, or None when the request is allowed."""
     configured = expected_key if expected_key is not None else os.getenv("ADMIN_API_KEY", "")
     if path == "/api/admin/auth-mode":
         return _json(200, {"auth_required": bool(configured)})
@@ -131,6 +133,51 @@ def handle_admin_request(
             return _json(401, {"error": "Invalid or missing admin key."})
     elif (client_ip or "") not in _LOOPBACK:
         return _json(403, {"error": "No ADMIN_API_KEY is set, so the admin API only answers requests from this machine."})
+    return None
+
+
+def handle_admin_request(
+    method: str, raw_path: str, body: dict[str, Any] | None, admin_key: str | None, runner: AdminDbRunner,
+    expected_key: str | None = None, client_ip: str | None = "127.0.0.1",
+) -> AdminResponse:
+    """Authenticate, then answer from the short-lived read cache or the database."""
+    parsed = urlparse(raw_path)
+    path = parsed.path.rstrip("/")
+    if method != "GET":
+        resp = _handle(method, raw_path, body, admin_key, runner, expected_key, client_ip)
+        runner.cache.clear()  # a flag, review, delete or export may change what the next read should show
+        return resp
+    if _CACHE_SECONDS <= 0 or path in _NOT_CACHED:
+        return _handle(method, raw_path, body, admin_key, runner, expected_key, client_ip)
+    denied = _auth_denied(path, admin_key, expected_key, client_ip)
+    if denied is not None:
+        return denied  # a cached answer is never served to a caller who failed the key check
+    query = parse_qs(parsed.query)
+    fresh = _first(query, "fresh") == "1"
+    key = (path, tuple(sorted((k, tuple(v)) for k, v in query.items() if k != "fresh")))
+    hit = runner.cache.get(key)
+    if hit is not None and not fresh and hit[0] > time.monotonic():
+        return hit[1]
+    resp = _handle(method, raw_path, body, admin_key, runner, expected_key, client_ip)
+    if resp.status == 200:
+        if len(runner.cache) >= _CACHE_MAX_ENTRIES:
+            runner.cache.clear()
+        runner.cache[key] = (time.monotonic() + _CACHE_SECONDS, resp)
+    return resp
+
+
+def _handle(
+    method: str, raw_path: str, body: dict[str, Any] | None, admin_key: str | None, runner: AdminDbRunner,
+    expected_key: str | None, client_ip: str | None,
+) -> AdminResponse:
+    parsed = urlparse(raw_path)
+    path = parsed.path.rstrip("/")
+    query = parse_qs(parsed.query)
+    body = body or {}
+
+    denied = _auth_denied(path, admin_key, expected_key, client_ip)
+    if denied is not None:
+        return denied
 
     try:
         if method == "GET":

@@ -62,31 +62,6 @@ export interface Metrics {
   exit_reasons: Record<string, number>;
 }
 
-export interface FunnelStage {
-  stage: number;
-  label: string;
-  sessions: number;
-  pct_of_total: number;
-  drop_off_pct: number;
-}
-
-export interface FunnelDay {
-  date: string;
-  sessions: number;
-  reached_pitch: number;
-  handoffs: number;
-  conversion_pct: number;
-  ttft_p50_ms: number | null;
-  ttft_p95_ms: number | null;
-}
-
-export interface FunnelData {
-  window_days: number;
-  total: number;
-  stages: FunnelStage[];
-  daily: FunnelDay[];
-}
-
 export interface SessionRow {
   session_id: string;
   room_name: string;
@@ -158,6 +133,9 @@ export interface UserRow {
   last_session_at: string | null;
   completeness: number;
   visitor: string | null;
+  /** Cleaned view of the stored answers (read-only display aid from the server). */
+  clean?: Record<'name' | 'location' | 'occupation' | 'musical_role' | 'music_taste' | 'referral_source', { value: string | string[] | null; status: string }>;
+  valid_completeness?: number;
 }
 
 export interface UserDetail {
@@ -207,7 +185,14 @@ function qs(params: Filters): string {
   return s ? `?${s}` : '';
 }
 
+/** The Refresh button asks for live data: for a few seconds GET requests tell the server to skip its 60-second cache. */
+let freshUntil = 0;
+export function requestFreshData() {
+  freshUntil = Date.now() + 4000;
+}
+
 async function request(path: string, init?: RequestInit): Promise<Response> {
+  if ((init?.method ?? 'GET') === 'GET' && Date.now() < freshUntil) path += `${path.includes('?') ? '&' : '?'}fresh=1`;
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers: { 'Content-Type': 'application/json', 'X-Admin-Key': adminKey.get(), ...(init?.headers || {}) },
@@ -229,7 +214,6 @@ export const adminApi = {
   audience: (days: number) => json<AudienceData>(`/api/admin/audience${qs({ days })}`),
   quality: (days: number) => json<QualityData>(`/api/admin/quality${qs({ days })}`),
   overview: (days: number) => json<OverviewData>(`/api/admin/overview${qs({ days })}`),
-  funnel: (days: number) => json<FunnelData>(`/api/admin/funnel${qs({ days })}`),
   sessions: (params: Filters) => json<Paged<SessionRow>>(`/api/admin/sessions${qs(params)}`),
   session: (id: string) => json<SessionDetail>(`/api/admin/sessions/${id}`),
   users: (params: Filters) => json<UsersData>(`/api/admin/users${qs(params)}`),
@@ -261,7 +245,7 @@ export const adminApi = {
   },
 };
 
-/* ---- overview (Health and Funnel views) ---- */
+/* ---- overview ---- */
 export interface Conversion {
   handoffs: number;
   valid_calls: number;
@@ -328,19 +312,6 @@ export interface QualityData {
   calls: number;
   simran_turns: number;
   word_limit: number;
-  flags: { total: number; sessions: number; by_reason: { reason: string; count: number }[] };
-  repeated_lines: { text: string; turns: number; calls: number; session_ids: string[] }[];
   length: { words_p50: number | null; words_p95: number | null; over_limit_turns: number; over_limit_pct: number | null };
   questions: { turns_with_question: number; turns_with_question_pct: number | null; turns_with_2plus: number; turns_with_2plus_pct: number | null };
-  speed: {
-    response_samples: number;
-    response_min_samples: number;
-    response_p50_ms: number | null;
-    response_p95_ms: number | null;
-    tokens_per_second_p50: number | null;
-    tokens_per_second_samples: number;
-    speech_seconds_p50: number | null;
-    speech_seconds_p95: number | null;
-  };
-  calls_shape: { turns_p50: number | null; user_turns_p50: number | null; duration_p50_s: number | null; duration_p95_s: number | null };
 }

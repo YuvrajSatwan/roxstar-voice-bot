@@ -81,6 +81,7 @@ def _any(text: str, markers: tuple[str, ...]) -> bool:
 
 
 # ------------------------------------------------------------------ musical role
+ROLE_BOTH_LABEL = "singer and listener"  # what is stored for someone who does both; the dashboard still buckets it as "both"
 _BOTH = ("dono", "donon", "both", "दोनों", "दोनो")
 _SING = re.compile(r"gaata|gaati|gata\b|gati\b|\bsing|gunguna|गाता|गाती|गाना गा|गुनगुना|गायक", re.IGNORECASE)
 _LISTEN = re.compile(r"sirf\s+sun|sunta|sunti|sunte|listen|sunne|सुनता|सुनती|सुनते|सिर्फ़?\s*सुन", re.IGNORECASE)
@@ -96,6 +97,8 @@ def normalize_role(raw: Any) -> Norm:
     low = text.lower()
     if low in ("listener", "singer", "both"):
         return Norm(low, VALID, "canonical")
+    if low == ROLE_BOTH_LABEL:
+        return Norm("both", VALID, "canonical")
     if _any(low, _BOTH):
         return Norm("both", NORMALISED, "alias_both")
     sings = bool(_SING.search(low)) and not _NOT_SING.search(low)
@@ -182,6 +185,11 @@ def normalize_city(raw: Any) -> Norm:
     if bad:
         return bad
     text = _tidy(raw)
+    head, comma, tail = text.partition(",")
+    if comma and _words(tail) <= 2:  # "Pune, Maharashtra": the city is the part before the comma
+        inner = normalize_city(head)
+        if inner.value:
+            return Norm(inner.value, inner.status if inner.status != VALID else NORMALISED, "city_then_state")
     stripped = re.sub(r"\s+", " ", _CITY_FRAME.sub(" ", text)).strip(" .,")
     key = stripped.lower()
     framed = key != text.lower()
@@ -303,6 +311,10 @@ def normalize_user(user: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return out
 
 
+_NOT_NAME_WORDS = {"kya", "kaun", "kaise", "kyun", "kyu", "aap", "tum", "tu", "you", "what", "who", "me", "mujhe", "hai",
+                   "क्या", "कौन", "कैसे", "क्यों", "आप", "तुम", "तू", "मुझे", "मैं", "है", "बोले", "bole"}
+
+
 def _name_verdict(raw: Any) -> dict[str, Any]:
     bad = _precheck(raw)
     if bad:
@@ -310,6 +322,8 @@ def _name_verdict(raw: Any) -> dict[str, Any]:
     text = _tidy(raw)
     if _words(text) > 3:
         return Norm(None, GARBAGE, "too_long_for_name").to_dict()
+    if set(text.lower().split()) & _NOT_NAME_WORDS or re.search(r"\d", text):
+        return Norm(None, GARBAGE, "question_or_address_word_in_name").to_dict()
     return Norm(text.title(), VALID, "plausible_name").to_dict()
 
 
@@ -318,3 +332,46 @@ def valid_completeness(user: dict[str, Any], fields: tuple[str, ...]) -> int:
     verdicts = normalize_user(user)
     ok = sum(1 for f in fields if f in verdicts and verdicts[f]["status"] in USABLE)
     return round(100 * ok / len(fields)) if fields else 0
+
+
+# ------------------------------------------------------------ what may be stored
+_OK_OR_UNVERIFIED = (VALID, NORMALISED, UNVERIFIED)
+_MAX_WORDS = {"occupation": 8, "expectations": 12, "favorite_song": 8, "hobbies": 6, "music_taste": 6, "referral_source": 6}
+
+
+def storable(field: str, value: Any) -> str | None:
+    """The value to save on the user's profile for ``field``, or None when it is not a proper answer.
+
+    Applied at the database write only. It never touches what Simran says or remembers during the call, so a
+    sentence, a question back, a greeting or a refusal simply leaves that profile field empty instead of polluting
+    it. Fields outside the profile (flags such as coins_explained) pass through unchanged.
+    """
+    text = _tidy(value)
+    if field not in _PROFILE_FIELDS:
+        return str(value).strip() or None
+    if not text or _precheck(text) is not None:
+        return None
+    if field == "name":
+        v = _name_verdict(text)
+        return v["value"] if v["status"] == VALID else None
+    if field == "musical_role":
+        r = normalize_role(text)
+        if not (r.usable and r.value):
+            return None
+        return ROLE_BOTH_LABEL if r.value == "both" else r.value
+    if field == "location":
+        r = normalize_city(text)
+        return r.value if r.status in _OK_OR_UNVERIFIED and r.value else None
+    if _words(text) > _MAX_WORDS.get(field, 8):
+        return None
+    if field == "music_taste":
+        return text if any(n.usable for n in normalize_taste(text)) else None
+    check = {"occupation": normalize_occupation, "expectations": normalize_expectation,
+             "referral_source": normalize_referral, "singing_comfort": normalize_comfort}.get(field)
+    if check is not None and check(text).status not in _OK_OR_UNVERIFIED:
+        return None
+    return text
+
+
+_PROFILE_FIELDS = frozenset({"name", "location", "occupation", "hobbies", "music_taste", "favorite_song", "musical_role",
+                             "singing_comfort", "referral_source", "expectations"})
